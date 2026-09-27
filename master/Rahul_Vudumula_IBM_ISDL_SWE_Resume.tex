@@ -26,6 +26,11 @@
 %      all and runs "Firebase" into "6th Place". A printable boundary fixes it.
 
 \documentclass[letterpaper,11pt]{article}
+% No fontenc here either, which left the file on the default OT1 -- the encoding
+% that corrupts fi/fl on text extraction. lmodern supplies the T1 Type1 scalable
+% faces that T1 then selects.
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
 \usepackage{latexsym}
 \usepackage[empty]{fullpage}
 \usepackage{titlesec}
@@ -106,6 +111,19 @@
 \newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
 \newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=*,label=$\bullet$,itemsep=-4pt,topsep=1pt]}
 \newcommand{\resumeItemListEnd}{\end{itemize}}
+
+% ---------- ATS text fidelity ----------
+% glyphtounicode corrects the PDF's ToUnicode map so extraction returns real
+% letters rather than the fi/fl ligature glyphs U+FB01/U+FB02 that exact-match
+% ATS keyword parsing misses. Both are pdfTeX-only primitives and
+% config.ENGINE_ORDER keeps tectonic (XeTeX) as a fallback engine, so the
+% \ifdefined guard is what stops "a slightly worse PDF" becoming "no PDF".
+% Do NOT also load cmap: it writes the same PDF structures and the reader's
+% choice between them becomes undefined.
+\ifdefined\pdfgentounicode
+  \input glyphtounicode
+  \pdfgentounicode=1
+\fi
 
 \begin{document}
 

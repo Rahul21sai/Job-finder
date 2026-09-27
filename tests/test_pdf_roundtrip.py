@@ -27,7 +27,11 @@ class TestWriteInfo:
         assert info["/Title"] == "Naga Sai Rahul Vudumula - Resume (Amazon)"
         assert info["/Author"] == "Naga Sai Rahul Vudumula"
         assert info["/Subject"] == "SDE | Java | Python | AWS"
-        assert info["/Keywords"] == "Java, REST APIs, AWS, R&D, C++"
+        # /Keywords is now intersected with the text extracted from the PDF,
+        # because metadata keywords absent from the body are inert for ATS
+        # parsing and read as stuffing to a human (see pdfmeta's docstring).
+        # Java, REST APIs and AWS are in the master's body; R&D and C++ are not.
+        assert info["/Keywords"] == "Java, REST APIs, AWS"
         assert info["/Creator"] == "Naga Sai Rahul Vudumula"
         assert info["/Producer"] == "Naga Sai Rahul Vudumula"
         assert info["/ModDate"].startswith("D:")
@@ -39,8 +43,12 @@ class TestWriteInfo:
         assert pdfmeta.read_info(path)["/Producer"] == "Rahul"
 
     def test_keywords_are_not_latex_escaped_in_the_pdf(self, tmp_path):
-        """LaTeX escaping belongs in the .tex, not in the /Info dictionary."""
-        path = write_pdf(tmp_path / "x.pdf", "hello")
+        """LaTeX escaping belongs in the .tex, not in the /Info dictionary.
+
+        The body now states both terms so they survive the keyword intersection;
+        escaping is what is under test here, not the intersection.
+        """
+        path = write_pdf(tmp_path / "x.pdf", "we shipped R&D at 100% coverage")
         pdfmeta.write_info(path, "Rahul", "X", "s", ["R&D", "100%"])
         assert pdfmeta.read_info(path)["/Keywords"] == "R&D, 100%"
 

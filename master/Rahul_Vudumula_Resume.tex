@@ -3,6 +3,12 @@
 
 % ---------- Packages ----------
 \usepackage[margin=0.58in,top=0.32in,bottom=0.3in]{geometry}
+% lmodern BEFORE charter on purpose. charter sets \rmdefault, so the serif face
+% stays Charter exactly as before; lmodern only replaces the OT1 bitmap
+% Computer Modern fallbacks for \texttt and math with T1 Type1 scalable ones,
+% which is what \texttt{TEAM\_STYLE.md} below is rendered in. Loading it AFTER
+% charter would silently change the whole document's typeface.
+\usepackage{lmodern}
 \usepackage{charter}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
@@ -46,6 +52,19 @@
 \setlist[itemize]{leftmargin=14pt, itemsep=0pt, topsep=1pt, parsep=0pt, partopsep=0pt}
 
 \newcommand{\sep}{\; \textcolor{gray}{|} \;}
+
+% ---------- ATS text fidelity ----------
+% glyphtounicode corrects the PDF's ToUnicode map so extraction returns real
+% letters rather than the fi/fl ligature glyphs U+FB01/U+FB02 that exact-match
+% ATS keyword parsing misses. Both are pdfTeX-only primitives and
+% config.ENGINE_ORDER keeps tectonic (XeTeX) as a fallback engine, so the
+% \ifdefined guard is what stops "a slightly worse PDF" becoming "no PDF".
+% Do NOT also load cmap: it writes the same PDF structures and the reader's
+% choice between them becomes undefined.
+\ifdefined\pdfgentounicode
+  \input glyphtounicode
+  \pdfgentounicode=1
+\fi
 
 \begin{document}
 

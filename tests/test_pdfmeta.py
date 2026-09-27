@@ -4,6 +4,8 @@ import pytest
 
 from jobfinder import guards, latex, pdfmeta
 
+from .pdfbuild import write_pdf
+
 
 class TestSafeFilename:
     def test_real_company_names_that_break_naive_sanitisation(self):
@@ -45,12 +47,15 @@ class TestBuildTitle:
 
 
 class TestInjectHypersetup:
+    # Java and REST APIs are in the master's body; R&D, C++, CI/CD and
+    # "100% test coverage" are not, so the intersection drops those four. That
+    # is the point of the fix, not an accident of this fixture.
     KW = ["Java", "REST APIs", "R&D", "C++", "CI/CD", "100% test coverage"]
 
-    def inject(self, tex):
+    def inject(self, tex, **kwargs):
         return pdfmeta.inject_hypersetup(
             tex, title="Rahul - Resume (Amazon)", author="Rahul",
-            subject="SDE | Java | Python | AWS", keywords=self.KW)
+            subject="SDE | Java | Python | AWS", keywords=self.KW, **kwargs)
 
     def test_overwrites_the_hardcoded_master_values(self, master_tex):
         assert "pdftitle={Naga Sai Rahul Vudumula - Resume}" in master_tex
@@ -64,12 +69,34 @@ class TestInjectHypersetup:
         assert "pdfkeywords={" in out
 
     def test_keywords_are_latex_escaped(self, master_tex):
-        """R&D and 100% would fail the compile unescaped."""
-        out = self.inject(master_tex)
+        """An unescaped & or % fails the compile.
+
+        Rewritten for the keyword intersection: the terms asserted here have to
+        be terms that survive it, so the realistic case uses a phrase that is
+        genuinely in the master body ("IBM Generative & Agentic AI Foundation",
+        the certification line) rather than the invented "R&D".
+        """
+        out = pdfmeta.inject_hypersetup(
+            master_tex, title="T", author="A", subject="S",
+            keywords=["Generative & Agentic AI", "Java", "REST APIs"])
         block = out[out.find(r"\hypersetup"): out.find(r"\pagestyle")]
-        assert r"R\&D" in block
-        assert r"100\%" in block
+        assert r"Generative \& Agentic AI" in block
         # These need no escaping and must not be mangled.
+        assert "REST APIs" in block
+
+    def test_percent_in_a_kept_keyword_is_escaped(self):
+        """100% would end the line as a comment unescaped.
+
+        No master keyword contains a literal %, so the body is supplied directly
+        — the escaping rule is what is under test here, not the intersection.
+        """
+        out = pdfmeta.inject_hypersetup(
+            "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+            title="T", author="A", subject="S",
+            keywords=["100% test coverage", "C++", "CI/CD"],
+            body_text="we hit 100% test coverage with C++ and CI/CD")
+        block = out[: out.find(r"\begin{document}")]
+        assert r"100\%" in block
         assert "C++" in block and "CI/CD" in block
 
     def test_preserves_unrelated_options(self, master_tex):
@@ -104,3 +131,119 @@ class TestInjectHypersetup:
     def test_empty_keywords_omits_the_field(self, master_tex):
         out = pdfmeta.inject_hypersetup(master_tex, "T", "A", "S", [])
         assert "pdfkeywords=" not in out
+
+
+class TestKeywordIntersection:
+    """PDF metadata keywords are inert for ATS parsing.
+
+    Apache Tika's PDFParser routes DocInfo/XMP into a Metadata map and body text
+    into the ContentHandler — disjoint channels that never mix. Verified: a
+    sentinel written to /Keywords is in the file bytes and absent from both pypdf
+    and poppler extraction. So a keyword absent from the body buys nothing and
+    reads as stuffing on the ATS parsed-text pane. The live case was 44 keywords
+    on the Amazon SDE resume, 10 of them nowhere in the visible text.
+    """
+
+    BODY = ("Naga Sai Rahul Vudumula, Bengaluru. IBM. Java, Python, AEM, "
+            "Adobe Experience Manager, Sling. Adobe AEM Sites Developer "
+            "Certified.")
+
+    def test_present_keywords_are_kept_in_order(self):
+        assert pdfmeta.body_keywords(
+            ["Python", "Java", "AEM"], self.BODY) == ["Python", "Java", "AEM"]
+
+    def test_absent_keywords_are_dropped(self):
+        # The ten real offenders from Naga_Sai_Rahul_Vudumula_Amazon_SDE_Resume.
+        orphans = ["Software Development Engineer", "SDE", "OOP",
+                   "Distributed Systems", "Microservices", "MCP", "Ownership",
+                   "Bias for Action", "Customer Obsession", "Deliver Results"]
+        assert pdfmeta.body_keywords(orphans, self.BODY) == []
+
+    def test_matching_is_case_and_whitespace_insensitive(self):
+        # hyperref writes keywords on wrapped lines, and extraction turns the
+        # wrap into a newline, so a multi-word term must still match.
+        assert pdfmeta.body_keywords(
+            ["adobe   experience\nmanager"],
+            "Adobe Experience Manager is the platform") == [
+                "adobe   experience\nmanager"]
+
+    def test_duplicates_collapse(self):
+        assert pdfmeta.body_keywords(["Java", "java", "JAVA"],
+                                     self.BODY) == ["Java"]
+
+    def test_inject_intersects_against_the_tex_body_by_default(self, master_tex):
+        out = pdfmeta.inject_hypersetup(
+            master_tex, "T", "A", "S",
+            ["Java", "Kubernetes", "AEM", "Microservices"])
+        block = out[out.find(r"\hypersetup"): out.find(r"\pagestyle")]
+        assert "pdfkeywords={Java, AEM}" in block
+        assert "Kubernetes" not in block and "Microservices" not in block
+
+    def test_inject_omits_the_field_when_nothing_survives(self, master_tex):
+        out = pdfmeta.inject_hypersetup(
+            master_tex, "T", "A", "S", ["Kubernetes", "Distributed Systems"])
+        assert "pdfkeywords=" not in out
+
+    def test_inject_stays_idempotent_under_the_intersection(self, master_tex):
+        once = pdfmeta.inject_hypersetup(
+            master_tex, "T", "A", "S", ["Java", "Kubernetes", "AEM"])
+        assert pdfmeta.inject_hypersetup(
+            once, "T", "A", "S", ["Java", "Kubernetes", "AEM"]) == once
+
+
+class TestWriteInfo:
+    TEXT = ("Naga Sai Rahul Vudumula\nIBM Bengaluru\nJava Python AEM\n"
+            "nagasairahulvudumula@gmail.com\n+91 8919490495\n" + "x " * 200)
+
+    def test_keywords_are_intersected_with_the_extracted_text(self, tmp_path):
+        path = write_pdf(tmp_path / "r.pdf", self.TEXT)
+        pdfmeta.write_info(path, author="Rahul", company="Amazon",
+                           subject="SDE",
+                           keywords=["Java", "Microservices", "AEM", "SDE"])
+        info = pdfmeta.read_info(path)
+        assert info["/Keywords"] == "Java, AEM"
+
+    def test_the_field_is_removed_when_nothing_survives(self, tmp_path):
+        path = write_pdf(tmp_path / "r.pdf", self.TEXT)
+        pdfmeta.write_info(path, author="Rahul", company="Amazon",
+                           subject="SDE",
+                           keywords=["Microservices", "Distributed Systems"])
+        assert "/Keywords" not in pdfmeta.read_info(path)
+
+    def test_a_stuffed_keywords_value_already_in_the_file_is_corrected(
+            self, tmp_path):
+        # hyperref may have written the stuffed list at compile time, so it has
+        # to be overwritten, not merely left alone.
+        path = write_pdf(tmp_path / "r.pdf", self.TEXT,
+                         metadata={"/Keywords": "Microservices, OOP, SDE"})
+        assert "Microservices" in pdfmeta.read_info(path)["/Keywords"]
+        pdfmeta.write_info(path, author="Rahul", company="Amazon",
+                           subject="SDE", keywords=["Java"])
+        assert pdfmeta.read_info(path)["/Keywords"] == "Java"
+
+    def test_title_author_creator_and_producer_are_still_written(self, tmp_path):
+        # Kept on purpose: /Title is the PDF viewer's tab label, and overwriting
+        # /Creator and /Producer removes the pdfTeX fingerprint. Neither reason
+        # depends on the ATS keyword myth, so neither gets stripped in a burst
+        # of zeal.
+        path = write_pdf(tmp_path / "r.pdf", self.TEXT)
+        pdfmeta.write_info(path, author="Rahul", company="Amazon",
+                           subject="SDE | Java", keywords=[])
+        info = pdfmeta.read_info(path)
+        assert info["/Title"] == "Rahul - Resume (Amazon)"
+        assert info["/Author"] == "Rahul"
+        assert info["/Creator"] == "Rahul"
+        assert info["/Producer"] == "Rahul"
+        assert info["/Subject"] == "SDE | Java"
+        assert "pdfTeX" not in info["/Producer"]
+
+    def test_the_result_passes_the_ats_parse_guard(self, tmp_path):
+        path = write_pdf(tmp_path / "r.pdf", self.TEXT)
+        pdfmeta.write_info(path, author="Rahul", company="Amazon",
+                           subject="SDE",
+                           keywords=["Java", "Microservices", "AEM"])
+        result = guards.check_ats_parse(
+            path, ["Vudumula", "IBM", "Java", "Python", "AEM"])
+        assert result.passed, result.problems
+        # Nothing orphaned survived, so there is no stuffing note to raise.
+        assert not any("Microservices" in note for note in result.notes)

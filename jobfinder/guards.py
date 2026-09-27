@@ -676,3 +676,189 @@ def check_page_count(pdf_path: str, expected: int) -> GuardResult:
                             f"{expected}"])
     return GuardResult("page_count", True, False, [],
                        [f"{got} page(s), matches master"])
+
+
+# ── ATS parse ────────────────────────────────────────────────────────────────
+# The literal round-trip is the PRIMARY check here, not the ligature scan.
+#
+# check_ats_text_fidelity above only looks for U+FB0x. A broken text layer can
+# drop or substitute characters without ever emitting a ligature glyph, so that
+# check passes it. Measured on a real file:
+# RESUME_Rahul_Metadata_Enhanced.pdf has healthy-looking metadata and no
+# ligature glyphs, yet AEM, Bengaluru, B.Tech and LangChain are all absent from
+# its extracted text. Asserting that known strings survive extraction is the
+# only check that catches that class of failure.
+#
+# Check 6 encodes the second finding: PDF metadata keywords are inert for ATS.
+# Apache Tika's PDFParser routes DocInfo/XMP into a Metadata map and body text
+# into the ContentHandler — structurally disjoint channels that never mix.
+# Verified empirically: sentinels written to /Keywords are present in the file
+# bytes and absent from both pypdf and poppler extraction. So a /Keywords term
+# that appears nowhere in the body buys nothing, and reads as keyword stuffing
+# to a human looking at the ATS parsed-text pane. That is a WARN, not a
+# failure — the terms are inert, not harmful to the parse.
+
+# Strings that must survive extraction from any of the four masters. Employer
+# and institution names, the two certification words, and the technologies that
+# a keyword match would look for. Verified present in all four master .tex
+# sources; the guard's job is to prove they survive the compile too.
+ATS_LITERALS = (
+    "Vudumula", "IBM", "Bengaluru", "B.Tech", "AEM", "Adobe", "Sling",
+    "Java", "Python", "React", "LangChain", "TensorFlow", "MongoDB",
+    "Certified", "Workflow",
+)
+
+# Greenhouse will not parse above 2.5 MB and SmartRecruiters caps uploads at
+# 2 MB, so 2 MB is the binding limit.
+MAX_PDF_BYTES = 2 * 1024 * 1024
+
+# A one-page resume that extracts to less than this has an image-only or
+# otherwise broken text layer, whatever the page count says.
+MIN_CHARS_PER_PAGE = 250
+
+_LIGATURE_RANGE = re.compile(r"[ﬀ-ﬆ]")
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+# Deliberately narrow. A loose "run of digits and separators" matches
+# "2024 2025 2026" in an education section, which would let a resume with no
+# phone number at all pass. So: an explicit country code, a bare ten-digit
+# Indian mobile, or the grouped US shape — nothing else.
+_PHONE_RE = re.compile(
+    r"\+\d{1,3}[\s.\-()]*\d(?:[\s.\-()]*\d){6,}"
+    r"|(?<!\d)\d{10}(?!\d)"
+    r"|(?<!\d)\d{3}[.\-\s]\d{3}[.\-\s]\d{4}(?!\d)"
+)
+
+# /Keywords is comma-separated in practice but semicolons appear in the wild.
+_KEYWORD_SPLIT = re.compile(r"[,;]")
+
+
+def _fold(text: str) -> str:
+    """NFKC + casefold, so comparison is insensitive to case and to compatibility
+    forms. NFKC deliberately maps U+FB01 to "fi", which keeps ligature damage
+    reported once — by the ligature check — instead of twice."""
+    import unicodedata
+
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def check_ats_parse(
+    pdf_path: str,
+    expected_literals: list[str] | tuple[str, ...] | None = None,
+) -> GuardResult:
+    """Whether the compiled PDF actually parses the way an ATS will read it.
+
+    Six checks, in order:
+
+      1. a text layer exists — chars/page >= 250
+      2. no ligature glyphs U+FB00-U+FB06
+      3. every expected literal round-trips through extraction  <- PRIMARY
+      4. email and phone are in the extracted text, not only in an annotation
+      5. the file is under 2 MB
+      6. WARN on /Keywords terms that appear nowhere in the body
+
+    Non-blocking, like `length`, `page_count` and `ats_text`: it describes the
+    artifact rather than the tailoring, and a human should decide.
+    """
+    literals = list(expected_literals if expected_literals is not None
+                    else ATS_LITERALS)
+    problems: list[str] = []
+    notes: list[str] = []
+
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return GuardResult("ats_parse", True, False, [],
+                           ["pypdf not installed — ATS parse not checked"])
+
+    import os
+
+    try:
+        size = os.path.getsize(pdf_path)
+    except OSError as exc:
+        return GuardResult("ats_parse", False, False,
+                           [f"could not stat {pdf_path}: {exc}"])
+
+    try:
+        reader = PdfReader(pdf_path)
+        pages = max(1, len(reader.pages))
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        meta = reader.metadata or {}
+    except Exception as exc:  # noqa: BLE001
+        return GuardResult("ats_parse", False, False,
+                           [f"could not read {pdf_path}: {exc}"])
+
+    folded = _fold(text)
+
+    # 1. Text layer.
+    per_page = len(text) / pages
+    if per_page < MIN_CHARS_PER_PAGE:
+        problems.append(
+            f"text layer is too thin: {len(text)} chars over {pages} page(s) "
+            f"= {per_page:.0f}/page, below the {MIN_CHARS_PER_PAGE} minimum — "
+            f"an ATS would read this as an image-only PDF"
+        )
+
+    # 2. Ligature glyphs.
+    found, affected = ligature_problems(text)
+    if not found:
+        # Belt and braces: LIGATURES covers the seven real typographic
+        # ligatures, the range covers all of U+FB00-U+FB06.
+        found = sorted(set(_LIGATURE_RANGE.findall(text)))
+    if found:
+        plain = ", ".join(f"{glyph} ({LIGATURES.get(glyph, 'ligature')})"
+                          for glyph in found)
+        problems.append(
+            f"extracted text contains ligature glyphs {plain}; exact-match "
+            f"keyword parsing would miss: {', '.join(affected[:8]) or 'n/a'}"
+            + (" ..." if len(affected) > 8 else "")
+        )
+
+    # 3. Known literals — the primary check.
+    missing = [literal for literal in literals
+               if _fold(literal) not in folded]
+    if missing:
+        problems.append(
+            f"{len(missing)} of {len(literals)} expected literals did not "
+            f"survive text extraction: {', '.join(missing)} — the text layer "
+            f"is dropping or substituting characters"
+        )
+
+    # 4. Contact details in the text layer.
+    if not _EMAIL_RE.search(text):
+        problems.append("no email address in the extracted text — a link "
+                        "annotation alone is not read by most parsers")
+    if not _PHONE_RE.search(text):
+        problems.append("no phone number in the extracted text")
+
+    # 5. Size.
+    if size >= MAX_PDF_BYTES:
+        problems.append(
+            f"file is {size / 1024 / 1024:.1f} MB; SmartRecruiters caps "
+            f"uploads at 2 MB and Greenhouse stops parsing above 2.5 MB"
+        )
+
+    # 6. Orphan /Keywords — a WARN, never a failure.
+    raw_keywords = str(meta.get("/Keywords") or "")
+    keywords = [term.strip() for term in _KEYWORD_SPLIT.split(raw_keywords)
+                if term.strip()]
+    orphans = [term for term in keywords if _fold(term) not in folded]
+    if orphans:
+        notes.append(
+            f"{len(orphans)} of {len(keywords)} /Keywords terms appear nowhere "
+            f"in the body text: {', '.join(orphans[:12])}"
+            + (" ..." if len(orphans) > 12 else "")
+            + " — PDF metadata keywords are inert for ATS parsing (Tika routes "
+              "DocInfo/XMP and body text through disjoint channels), so these "
+              "buy nothing and read as stuffing on the parsed-text pane"
+        )
+    elif keywords:
+        notes.append(f"all {len(keywords)} /Keywords terms also appear in the "
+                     f"body text")
+
+    if not problems:
+        notes.append(f"{len(literals)} literals round-tripped; {len(text)} "
+                     f"chars over {pages} page(s); {size / 1024:.0f} KB")
+
+    return GuardResult("ats_parse", not problems, False, problems, notes)
