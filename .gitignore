@@ -36,3 +36,6 @@ data/targets/*.txt
 
 # Scratch space from another session - not part of this project
 tmp/
+
+# Referral contacts - personal data, never committed
+data/referrals/*.csv
