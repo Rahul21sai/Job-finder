@@ -52,6 +52,27 @@ DEFAULT_MASTER_TEX = env("JF_MASTER_TEX",
                          str(MASTER_DIR / "Rahul_Vudumula_Resume.tex"))
 DEFAULT_OUTPUT = str(OUTPUT_DIR)
 
+# Titles that are not worth surfacing. profile.DEFAULT_AVOID_TITLES is an alias
+# for this list; jobfinder.yml's `avoid_titles:` key REPLACES it rather than
+# extending it (see profile.load_profile).
+#
+# The last eight terms are a career-direction decision, not a quality judgement
+# about QA work. Rahul currently does AEM component QA verification at IBM and is
+# explicitly moving into SDE/AI engineering, so a test-automation requisition is
+# a step in the direction he is leaving. Without these terms `jf find` ranked
+# "Associate Software Engineer - Test Automation" level with the best real SWE
+# role in the list: "qa analyst" was present but "test automation" was not, so
+# the -25 avoid penalty never fired while JUNIOR_SIGNALS still paid +12 for
+# "associate". scoring.QA_TOKENS suppresses that bonus; this list supplies the
+# penalty.
+DEFAULT_AVOID_TITLES = [
+    "sales", "recruiter", "manager", "director", "intern", "principal",
+    "staff", "architect", "support engineer", "qa analyst", "data entry",
+    "test automation", "sdet", "test engineer", "quality engineer",
+    "quality assurance", "release engineer", "automation engineer",
+    "automation platform",
+]
+
 # ── LLM ──────────────────────────────────────────────────────────────────────
 DEFAULT_PROVIDER = env("JF_PROVIDER", "anthropic")
 DEFAULT_MAX_TOKENS = 8192
@@ -229,7 +250,13 @@ OVERLEAF_URL = "https://www.overleaf.com/project"
 # ── Discovery ────────────────────────────────────────────────────────────────
 ADZUNA_COUNTRY = "in"
 DISCOVER_TIMEOUT = 20
-USER_AGENT = "Mozilla/5.0 (compatible; job-finder/1.0)"
+# Honest and contactable, deliberately. The previous value impersonated a
+# browser ("Mozilla/5.0 (compatible; job-finder/1.0)"), which is the one detail
+# that lets otherwise-permitted public-API access be read as deceptive. Naming
+# the tool and leaving a reply address removes that reading and costs nothing —
+# every endpoint this fetches is an unauthenticated public JSON feed.
+USER_AGENT = ("jobfinder-personal/0.1 (personal job search; "
+              "contact nagasairahulvudumula@gmail.com)")
 
 # Public ATS board endpoints. Every token below was probed live and returned
 # real postings — re-check any time with `jf boards`.

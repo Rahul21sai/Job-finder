@@ -81,6 +81,21 @@ JUNIOR_SIGNALS = (
     "early career", "university grad",
 )
 
+# Tokens that mark a title as QA/test/release-automation work. Used only to
+# withhold the JUNIOR_SIGNALS bonus, never to add a penalty of their own — the
+# penalty is profile.avoid_titles' -25, which carries the same terms.
+#
+# Why the bonus has to be withheld rather than just outweighed: "Associate
+# Software Engineer - Test Automation" is a genuine early-career role, so
+# "associate" is a true signal, and it is the *combination* of a true
+# early-career signal with QA content that made a role in the career direction
+# being left rank level with the best real SWE role in `jf find`. Either signal
+# alone is fine, so neither alone is what gets suppressed: a plain "Associate
+# Software Engineer" with no QA token keeps its +12.
+QA_TOKENS = ("test automation", "sdet", "test engineer", "quality engineer",
+             "quality assurance", "release engineer", "automation engineer",
+             "automation platform", "qa ")
+
 # Noise words that appear alongside "remote" without naming a region.
 _REMOTE_FILLER = {"remote", "remotely", "fully", "hybrid", "onsite", "office",
                   "optional", "friendly", "first", "or", "and", "any",
@@ -139,9 +154,18 @@ def fit_score(job, profile) -> tuple[float, list[str]]:
     elif any(s in title for s in SENIORITY_STRETCH):
         score -= 10
         reasons.append("title suggests a stretch on seniority")
-    if any(j in haystack for j in JUNIOR_SIGNALS):
+    # The title is padded so the "qa " token also catches a title that *ends* in
+    # QA ("Associate Software Engineer, QA"); unpadded it only matches mid-title.
+    junior = any(j in haystack for j in JUNIOR_SIGNALS)
+    qa_flavoured = any(tok in f"{title} " for tok in QA_TOKENS)
+    if junior and not qa_flavoured:
         score += 12
         reasons.append("explicitly early-career friendly")
+    elif junior:
+        # Said out loud rather than silently dropping 12 points, so the ranking
+        # stays explicable from the reasons alone.
+        reasons.append("early-career bonus withheld: the title is also "
+                       "QA/test-automation")
 
     # Location. "Remote" is not automatically good: "Remote - United States"
     # is a hard no for a Bengaluru-based candidate, and scoring it as generic

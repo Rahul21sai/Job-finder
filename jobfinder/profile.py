@@ -51,10 +51,10 @@ DEFAULT_TARGET_TITLES = [
     "Platform Engineer", "Developer", "Applied Scientist",
 ]
 
-DEFAULT_AVOID_TITLES = [
-    "sales", "recruiter", "manager", "director", "intern", "principal",
-    "staff", "architect", "support engineer", "qa analyst", "data entry",
-]
+# Lives in config.py, which is the documented home for anything tunable, and is
+# aliased here because this is where it is consumed and where it has always been
+# imported from. The rationale for the QA terms is on the config.py definition.
+DEFAULT_AVOID_TITLES = config.DEFAULT_AVOID_TITLES
 
 DEFAULT_LOCATIONS = ["Bengaluru", "Bangalore", "Hyderabad", "India", "Remote"]
 

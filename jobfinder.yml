@@ -3,6 +3,51 @@
 # Name, target roles and skills are auto-detected from
 # ../job hunter/config/profile.yml and master/*.tex, so only overrides go here.
 
+# Postings whose title contains any of these are penalised 25 points.
+#
+# These eight QA/test terms are now part of the shipped default in
+# jobfinder/config.py (DEFAULT_AVOID_TITLES), so the block below is deliberately
+# left commented out — it is here to record WHY the terms exist, and as the
+# starting point if the list ever needs narrowing.
+#
+#   This is a CAREER-DIRECTION decision, not a quality judgement about QA work.
+#   QA and test automation are real engineering; the point is that Rahul already
+#   does AEM component QA verification at IBM and is explicitly moving INTO SDE
+#   and AI engineering. A test-automation requisition is a step in the direction
+#   he is leaving, so it should not outrank a plain SWE role — which is exactly
+#   what happened: `jf find` ranked "Associate Software Engineer - Test
+#   Automation" at the top, because "qa analyst" was on the avoid list but
+#   "test automation" was not, while JUNIOR_SIGNALS still paid +12 for the word
+#   "associate". If he ever decides SDET is the route he wants, deleting these
+#   eight terms is the whole reversal.
+#
+# NOTE ON SEMANTICS: an `avoid_titles:` key here REPLACES the default list, it
+# does not extend it (profile.load_profile: `local or DEFAULT_AVOID_TITLES`). So
+# if you uncomment this, copy the whole default across or you will silently stop
+# penalising "sales", "manager", "staff" and "principal" too.
+#
+# avoid_titles:
+#   - sales
+#   - recruiter
+#   - manager
+#   - director
+#   - intern
+#   - principal
+#   - staff
+#   - architect
+#   - support engineer
+#   - qa analyst
+#   - data entry
+#   # The career-direction terms:
+#   - test automation
+#   - sdet
+#   - test engineer
+#   - quality engineer
+#   - quality assurance
+#   - release engineer
+#   - automation engineer
+#   - automation platform
+
 # Terms the fabrication guard should stop flagging.
 #
 # Add a term ONLY when it is genuinely true and merely absent from the

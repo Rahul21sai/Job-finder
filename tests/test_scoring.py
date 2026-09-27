@@ -159,3 +159,66 @@ class TestAtsCoverage:
     def test_case_insensitive(self):
         coverage, _, _ = scoring.ats_coverage("built JAVA services", ["java"])
         assert coverage == 100.0
+
+
+# ── QA-steering regression (Req Radar Task 5) ────────────────────────────────
+# `jf find` ranked "Associate Software Engineer - Test Automation" at fit 87,
+# above every real SWE role, because avoid_titles lacked "test automation" while
+# JUNIOR_SIGNALS matched "associate" for +12.
+from jobfinder.scoring import fit_score
+
+
+class _P:
+    target_titles = ["Software Engineer", "Backend Engineer", "AI Engineer"]
+    skills = ["Java", "Python", "AEM", "REST APIs"]
+    locations = ["Bangalore", "Bengaluru", "Hyderabad", "India", "Remote"]
+    avoid_titles = ["test automation", "sdet", "test engineer",
+                    "quality engineer", "quality assurance",
+                    "release engineer", "automation engineer",
+                    "automation platform", "qa analyst"]
+
+
+class _J:
+    def __init__(self, title, location="India - Hyderabad", description=""):
+        self.title, self.location, self.description = title, location, description
+
+
+def test_qa_titles_are_penalised():
+    qa = fit_score(_J("Associate Software Engineer - Test Automation"), _P())[0]
+    swe = fit_score(_J("Associate Software Engineer", "Bengaluru, India"), _P())[0]
+    assert qa < swe, f"QA {qa} should rank below plain SWE {swe}"
+
+
+def test_associate_bonus_is_suppressed_when_title_is_qa():
+    # The +12 early-career bonus and the QA title together are the failure.
+    reasons = fit_score(_J("Associate Software Engineer - Test Automation"),
+                        _P())[1]
+    assert not any("early-career friendly" in r for r in reasons)
+
+
+def test_associate_bonus_still_applies_to_a_real_early_career_swe():
+    reasons = fit_score(_J("Associate Software Engineer", "Bengaluru, India"),
+                        _P())[1]
+    assert any("early-career friendly" in r for r in reasons)
+
+
+def test_release_engineer_is_penalised():
+    assert fit_score(_J("Software Engineer - Release Engineer"), _P())[0] < \
+           fit_score(_J("Software Engineer", "Bengaluru, India"), _P())[0]
+
+
+def test_shipped_default_avoid_titles_carries_the_qa_terms():
+    """Not in the plan's Step 1, added because nothing else pins it.
+
+    The tests above hand fit_score a fake profile that already lists the QA
+    terms, so they prove the scoring guard but not the config fix. The live
+    defect was the *default* list: without this the tool could regress to
+    "qa analyst" only and every test above would still pass.
+    """
+    from jobfinder import config, profile
+    for term in ("test automation", "sdet", "test engineer", "quality engineer",
+                 "quality assurance", "release engineer", "automation engineer",
+                 "automation platform"):
+        assert term in config.DEFAULT_AVOID_TITLES
+    # profile.py is the consumer; the two must not drift apart.
+    assert profile.DEFAULT_AVOID_TITLES == config.DEFAULT_AVOID_TITLES
