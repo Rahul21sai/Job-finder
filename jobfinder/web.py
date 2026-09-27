@@ -330,6 +330,15 @@ async def api_tailor(job_id: int = Form(None), company: str = Form(None),
 
 
 # ── Page ─────────────────────────────────────────────────────────────────────
+@app.get("/status", response_class=HTMLResponse)
+def status_doc():
+    """The written status document, served so it is readable from a phone too."""
+    path = config.ROOT / "docs" / "status.html"
+    if not path.exists():
+        raise HTTPException(404, "docs/status.html is not in this checkout")
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     return HTMLResponse(_PAGE)
