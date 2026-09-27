@@ -110,17 +110,21 @@ def table(rows: list[dict], columns: list[tuple[str, str, int]]) -> None:
     if not rows:
         print("  (nothing to show)")
         return
+    print(render_table(rows, columns))
+    print()
 
+
+def render_table(rows: list[dict], columns: list[tuple[str, str, int]]) -> str:
+    """The body of `table` as a string, for callers that return text."""
     total = _term_width()
     fixed = sum(w for _, _, w in columns if w) + 2 * (len(columns) - 1)
     flex = max(12, total - fixed - 2)
     widths = [w if w else flex for _, _, w in columns]
 
-    header = "  " + "  ".join(
+    lines = ["  " + "  ".join(
         heading[:width].ljust(width)
-        for (_, heading, _), width in zip(columns, widths))
-    print(header)
-    print("  " + "  ".join("-" * width for width in widths))
+        for (_, heading, _), width in zip(columns, widths))]
+    lines.append("  " + "  ".join("-" * width for width in widths))
 
     for row in rows:
         cells = []
@@ -130,8 +134,91 @@ def table(rows: list[dict], columns: list[tuple[str, str, int]]) -> None:
             if len(value) > width:
                 value = value[: width - 1] + "." if width > 1 else value[:width]
             cells.append(value.ljust(width))
-        print("  " + "  ".join(cells))
-    print()
+        lines.append("  " + "  ".join(cells))
+    return "\n".join(lines)
+
+
+# ── pipeline instrumentation ─────────────────────────────────────────────────
+# Rows here come from store.channel_funnel / store.response_latency_buckets and
+# are sqlite3.Row or dict, so every field read indexes with [] rather than
+# reaching for an attribute.
+def _cell(row, key, default=""):
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def _count(row, key) -> int:
+    try:
+        return int(_cell(row, key, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _rate(part: int, whole: int) -> str:
+    return f"{100.0 * part / whole:.1f}%" if whole else "-"
+
+
+def channel_table(rows: list) -> str:
+    """application -> response -> interview, per channel.
+
+    The two rate columns are the reason this table exists. Measured conversion
+    is 6.4% application-to-offer for a warm referral against 0.18% for a cold
+    apply; raw counts of "3 sent" and "40 sent" hide that 36x gap behind mental
+    arithmetic, and a gap you have to compute is a gap you do not act on.
+    """
+    if not rows:
+        return "  (no applications recorded yet)"
+
+    body = []
+    for row in rows:
+        sent = _count(row, "sent")
+        responded = _count(row, "responded")
+        interviews = _count(row, "interviews")
+        body.append({
+            "channel": str(_cell(row, "channel") or "unknown"),
+            "sent": sent,
+            "responded": responded,
+            "reply": _rate(responded, sent),
+            "interviews": interviews,
+            "interview": _rate(interviews, sent),
+        })
+    return render_table(body, [
+        ("channel", "CHANNEL", 14), ("sent", "SENT", 6),
+        ("responded", "REPLIED", 8), ("reply", "REPLY%", 7),
+        ("interviews", "INTERVIEW", 10), ("interview", "INTV%", 0)])
+
+
+# Time-to-response names the rejection *mechanism*, which is the whole point of
+# recording it. Spelled out in words because "knockout / human / silence" alone
+# needs a legend, and a report that needs a legend gets misread.
+LATENCY_ORDER = ("knockout", "human", "silence")
+LATENCY_LABELS = {
+    "knockout": "knockout (minutes) — an ATS form answer",
+    "human": "human (days) — someone read it",
+    "silence": "silence — queue filtering",
+}
+
+
+def latency_table(rows: list) -> str:
+    """Response-latency buckets, always all three, in escalating-doubt order.
+
+    A bucket the store did not return is shown as 0 rather than omitted: zero
+    knockouts is a finding, and a row that vanishes reads as missing data.
+    """
+    counts: dict[str, int] = {}
+    for row in rows or ():
+        bucket = str(_cell(row, "bucket") or "unknown").strip().lower()
+        counts[bucket] = counts.get(bucket, 0) + _count(row, "n")
+
+    order = list(LATENCY_ORDER) + [b for b in counts if b not in LATENCY_ORDER]
+    body = [{"n": counts.get(bucket, 0),
+             "label": LATENCY_LABELS.get(bucket, bucket)}
+            for bucket in order]
+    return render_table(body, [("n", "N", 5),
+                               ("label", "RESPONSE LATENCY", 0)])
 
 
 def step(index: int, total: int, message: str) -> None:
