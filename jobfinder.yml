@@ -1,0 +1,15 @@
+# Local overrides. Copied from jobfinder.example.yml.
+#
+# Name, target roles and skills are auto-detected from
+# ../job hunter/config/profile.yml and master/*.tex, so only overrides go here.
+
+# Terms the fabrication guard should stop flagging.
+#
+# Add a term ONLY when it is genuinely true and merely absent from the
+# one-page resume. Everything listed here is a claim you must be able to
+# defend in an interview.
+keyword_allowlist:
+  # The master lists MongoDB and Vector DBs, both of which are NoSQL stores,
+  # so describing the stack as "SQL/NoSQL" adds no claim. Flagged on the first
+  # real run because the word "NoSQL" itself appears nowhere in the master.
+  - nosql

@@ -1,0 +1,201 @@
+%!TEX program = pdflatex
+% IBM ISDL Software Engineer (internal, Job ID 132895, Band 06)
+%
+% TARGETING NOTE. This req is a generalist umbrella over nine tracks. Only two are
+% an honest fit for this candidate:
+%   AI Software Engineer        -- Python, TensorFlow, PyTorch, DL, NLP, REST API,
+%                                  UI skills, PostgreSQL/MongoDB, data shaping
+%   Spectrum Fusion SW Engineer -- Java, Python, ReactJS, Git, unit tests, cloud
+% The other seven (Linux kernel, AIX, Firmware/OpenBMC, Performance, Enterprise
+% System Design, HMC, Systems & Cloud) are C/C++/Go/Verilog roles. Those languages
+% are NOT claimed anywhere in this document because they are not in the candidate's
+% verified skill set. Same for Kubernetes, OpenShift, OpenStack, scikit-learn and
+% XGBoost. Mirroring JD vocabulary stops at the boundary of what is true.
+%
+% Framing is IBM's own language ("all phases of product development", "problem
+% determination", "client success", growth-minded/curious), NOT Amazon Leadership
+% Principles -- that phrasing belongs to the Amazon variant of this resume.
+%
+% ATS rules carried over from the verified Amazon build:
+%   1. pdflatex only. XeTeX emits U+FB01/U+FB02 ligature glyphs that break
+%      exact-match keyword parsing.
+%   2. No inline \textbf mid-sentence in body bullets -- it glues tokens in the
+%      extracted text stream.
+%   3. Long left-hand tabular cells must END in ")" or ":". Extractors infer the
+%      inter-column space from gap WIDTH, so a long left cell produces no space at
+%      all and runs "Firebase" into "6th Place". A printable boundary fixes it.
+
+\documentclass[letterpaper,11pt]{article}
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
+\usepackage{titlesec}
+\usepackage[usenames,dvipsnames]{color}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+\usepackage{xcolor}
+
+% Adjust margins
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1.0in}
+\addtolength{\topmargin}{-0.6in}
+\addtolength{\textheight}{1.45in}
+
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\tabcolsep}{0in}
+
+\hypersetup{
+  pdftitle={Naga Sai Rahul Vudumula - Software Engineer Resume - IBM ISDL 132895},
+  pdfauthor={Naga Sai Rahul Vudumula},
+  pdfsubject={Software Engineer | AI Software Engineer | Python | Java | Deep Learning | IBM ISDL},
+  pdfkeywords={Software Engineer, Software Developer, AI Software Engineer, Python,
+    Java, JavaScript, TypeScript, SQL, Data Structures, Algorithms,
+    Operating Systems, Computer Networks, DBMS, Object-Oriented Programming,
+    REST API, REST APIs, Microservices, Full Stack, ReactJS, React, Node.js,
+    Next.js, Flask, AI, ML, DL, Machine Learning, Deep Learning, Neural Networks,
+    GANs, Natural Language Processing, NLP, TensorFlow, PyTorch, Data Science,
+    Model Evaluation, LLM, RAG, LangChain, Model Context Protocol, MCP,
+    MongoDB, PostgreSQL, Vector Databases, Data Preparation,
+    Cloud, AWS, Git, GitHub, Open Source, Maven, DevOps, Continuous Integration,
+    CI/CD, Test Automation, Unit Tests, Automated Testing, Problem Determination,
+    Debugging, Agile, Scrum, Design Thinking, Product Development Lifecycle},
+  pdfcreator={Naga Sai Rahul Vudumula},
+  pdfproducer={Naga Sai Rahul Vudumula},
+}
+
+% Sections formatting
+\titleformat{\section}{
+  \vspace{-8pt}
+  \scshape\raggedright\large
+}{}{0em}{}[\color{black}\titlerule \vspace{-7pt}]
+
+\newcommand{\tsp}{~}
+
+% Custom commands
+\newcommand{\resumeItem}[1]{
+  \item\small{
+    #1 \vspace{-1pt}
+  }
+}
+
+\newcommand{\resumeSubheading}[4]{
+  \item
+    \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+      \textbf{#1} & \tsp#2 \\
+      \textit{#3} & \tsp\textit{#4} \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeProjectHeading}[2]{
+  \item
+    \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+      \small#1 & \tsp#2 \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeSubItem}[1]{\resumeItem{#1}\vspace{-2pt}}
+
+\renewcommand{\labelitemii}{$\circ$}
+
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=*,label={},itemsep=-4pt,topsep=2pt]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=*,label=$\bullet$,itemsep=-4pt,topsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+
+\begin{document}
+
+%----------HEADING----------
+\begin{center}
+    {\Huge \scshape Naga Sai Rahul Vudumula} \\
+    \vspace{2pt}
+    \small
+    Bengaluru, India \enspace | \enspace
+    (+91) 8919490495 \enspace | \enspace
+    \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com} \\
+    \vspace{1pt}
+    \href{https://www.linkedin.com/in/naga-sai-rahul-vudumula-93419524b/}{LinkedIn} \enspace | \enspace
+    \href{https://github.com/Rahul21sai}{GitHub} \enspace | \enspace
+    \href{https://portfolio-website-rosy-nu.vercel.app/}{Portfolio}
+\end{center}
+
+%----------SUMMARY----------
+\section{Summary}
+\resumeSubHeadingListStart
+    \resumeItem{IBM Application Developer on the IBM.com platform, working all phases of the product development life cycle --- design, coding, test automation and problem determination --- in Java and Python, and building deep learning and LLM systems with TensorFlow, PyTorch and the Model Context Protocol. Applying internally to the AI Software Engineer track at India Systems Development Lab.}
+\resumeItemListEnd
+
+%----------EXPERIENCE----------
+\section{Experience}
+\resumeSubHeadingListStart
+
+\resumeSubheading
+    {IBM}{Nov 2025 -- Present}
+    {Application Developer --- IBM.com Platform Engineering (Squad\_Sitewide)}{Bengaluru, India}
+    \resumeItemListStart
+        \resumeItem{Analyse requirements, design and code reusable Java components and workflows (Sling Models, HTL, OSGi) for a high-traffic client-facing platform, then verify quality and drive problem determination and defect resolution across 5 consecutive Agile sprints.}
+        \resumeItem{Proposed and shipped an AI-powered code Orchestrator that generates production component code from natural-language prompts with automated Maven builds, reducing a 2--3 hour manual build to 30--45 minutes.}
+        \resumeItem{Proposed and shipped 2 QA automation agents on IBM's internal Model Context Protocol platform, integrating Jira, GitHub, Figma and AEM over REST APIs --- a ticket analyzer that cut test-scope analysis from 1--2 hours to 5 minutes per ticket, plus an automated test-case generator.}
+        \resumeItem{Learned an unfamiliar enterprise stack from zero to Adobe Certified Professional (90\%) in the first months, then self-taught Model Context Protocol and agent design to build the QA tooling --- adding four Anthropic Claude certifications in 2026, including Architect (Professional).}
+    \resumeItemListEnd
+
+\resumeSubheading
+    {Outlier}{Nov 2024 -- Jun 2025}
+    {AI Model Evaluator (contract)}{Remote}
+    \resumeItemListStart
+        \resumeItem{Evaluated and stress-tested large language model outputs against structured rubrics across concurrent projects, writing adversarial prompts to surface reasoning and factuality gaps and feeding labelled corrections into training pipelines.}
+    \resumeItemListEnd
+
+\resumeSubHeadingListEnd
+
+%----------PROJECTS----------
+\section{Projects}
+\resumeSubHeadingListStart
+
+    \resumeProjectHeading
+    {\textbf{Deep Learning Image Generation Research} \emph{(Python, TensorFlow, GANs)}}{Best Paper --- ICOECA 2024}
+    \resumeItemListStart
+        \resumeItem{Designed, trained and tuned generative adversarial networks for image generation and style transfer with custom loss functions; published two papers and awarded Best Paper at ICOECA 2024.}
+    \resumeItemListEnd
+
+    \resumeProjectHeading
+    {\textbf{PulseBLR} \emph{(Next.js, Node.js, MongoDB, LLM APIs)}}{2026}
+    \resumeItemListStart
+        \resumeItem{Built a data pipeline that integrates, cleanses and shapes noisy event data from multiple sources, then classifies and surfaces 800+ events through an LLM auto-tagging stage, with digest emails and calendar sync on top.}
+    \resumeItemListEnd
+
+\resumeSubHeadingListEnd
+
+%----------TECHNICAL SKILLS----------
+\section{Technical Skills}
+\resumeSubHeadingListStart
+    \resumeSubItem{\textbf{Languages:}\tsp Python, Java, JavaScript, TypeScript, SQL}
+    \resumeSubItem{\textbf{AI / ML / DL:}\tsp Deep Learning, Machine Learning, GANs, Natural Language Processing, TensorFlow, PyTorch, Model Evaluation, LLMs, RAG, LangChain, Model Context Protocol}
+    \resumeSubItem{\textbf{Full Stack and UI:}\tsp REST APIs, UI Development, ReactJS, Node.js, Next.js, Flask, AEM (HTL / Sling Models / OSGi), HTML, CSS}
+    \resumeSubItem{\textbf{Data:}\tsp MongoDB, PostgreSQL, SQL, Vector Databases, data preparation --- integrate, cleanse and shape multi-source data}
+    \resumeSubItem{\textbf{Engineering Practice:}\tsp Git, GitHub, Open Source Tools, Maven, DevOps / Continuous Integration, Unit and Automated Testing, Cypress, Agile / Scrum, Design Thinking, AWS, analytical problem solving, technical communication}
+    \resumeSubItem{\textbf{Computer Science:}\tsp Data Structures, Algorithms, Operating Systems, Computer Networks, DBMS, Object-Oriented Programming}
+\resumeSubHeadingListEnd
+
+%----------ACHIEVEMENTS----------
+\section{Achievements \& Certifications}
+\resumeSubHeadingListStart
+    \resumeSubItem{\textbf{Rank 17 of 3,062,}\tsp HackerRank Orchestrate September 2026 \;$\cdot$\; \textbf{Rank 62 of 15,000+,}\tsp August 2026 \;$\cdot$\; \textbf{6th Place,}\tsp Google PromptWars}
+    \resumeSubItem{\textbf{Top 1,000 builders in India,}\tsp OpenAI $\times$ Outskill AI Builders Hackathon \;$\cdot$\; 2026 IBMer watsonx Challenge}
+    \resumeSubItem{\textbf{Technical Lead,}\tsp Computer Society of India (VIT-AP) --- trained 100+ students, grew competition participation 50\%}
+    \resumeSubItem{\textbf{Certifications:}\tsp Claude Certified (Anthropic, 2026) --- Architect Professional, Architect Foundations, Developer, Associate \;$\cdot$\; Adobe Certified Professional AEM Sites Developer (90\%) \;$\cdot$\; AWS Cloud Practitioner \;$\cdot$\; IBM Generative \& Agentic AI Foundation \;$\cdot$\; IBM Enterprise Design Thinking Practitioner}
+\resumeSubHeadingListEnd
+
+%----------EDUCATION----------
+\section{Education}
+\resumeSubHeadingListStart
+    \resumeSubheading
+    {Vellore Institute of Technology --- AP}{(2021 -- 2025)}
+    {B.Tech in Computer Science and Engineering (AI and Machine Learning)}{CGPA: 8.98/10.0}
+\resumeSubHeadingListEnd
+
+\end{document}

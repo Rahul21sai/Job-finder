@@ -1,0 +1,38 @@
+# Secrets
+.env
+
+# Virtualenv — 300MB+ of platform-specific binaries, never committed
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# LaTeX engine: a 21MB binary plus its bundle marker, provisioned on demand
+bin/
+!bin/.gitkeep
+
+# Local data and generated artifacts
+data/*.db
+data/*.db-journal
+output/*
+!output/.gitkeep
+jds/*
+!jds/.gitkeep
+
+# LaTeX build leftovers, if a compile is ever run in place
+*.aux
+*.log
+*.out
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+
+# PDF text dumps - derived from the source PDFs, regenerable
+data/targets/*.txt
+
+# Scratch space from another session - not part of this project
+tmp/

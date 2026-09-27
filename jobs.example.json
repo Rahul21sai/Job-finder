@@ -1,0 +1,8 @@
+[
+  { "company": "Amazon",           "role": "Software Development Engineer", "jd": "jds/amazon_sde.txt" },
+  { "company": "American Express", "role": "AI Engineer II",                "jd": "jds/amex.txt" },
+  { "company": "Target",           "role": "Engineer",                      "jd": "jds/target.txt" },
+  { "company": "myKaarma",         "role": "SWE AI/ML",                     "jd": "jds/mykaarma.txt" },
+  { "company": "Stripe",           "role": "Backend Engineer",              "jd_url": "https://stripe.com/jobs/listing/backend-engineer/1234567" },
+  { "company": "Acme",             "role": "Platform Engineer",             "jd_text": "We need someone strong in Java, REST APIs and AWS..." }
+]

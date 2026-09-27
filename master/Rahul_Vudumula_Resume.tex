@@ -1,0 +1,138 @@
+%!TEX program = pdflatex
+\documentclass[11pt,letterpaper]{article}
+
+% ---------- Packages ----------
+\usepackage[margin=0.58in,top=0.32in,bottom=0.3in]{geometry}
+\usepackage{charter}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{tabularx}
+
+\definecolor{accent}{HTML}{1B4F72}
+
+\hypersetup{
+  colorlinks=true,
+  urlcolor=accent,
+  linkcolor=accent,
+  pdftitle={Naga Sai Rahul Vudumula - Resume},
+  pdfauthor={Naga Sai Rahul Vudumula}
+}
+
+\pagestyle{empty}
+\raggedbottom
+\raggedright
+
+% ---------- Section formatting ----------
+\titleformat{\section}
+  {\large\bfseries\color{accent}}
+  {}{0em}{}
+  [\vspace{-2pt}\titlerule\vspace{2pt}]
+\titlespacing*{\section}{0pt}{7pt}{3pt}
+
+% ---------- Custom commands ----------
+\newcommand{\role}[4]{%
+  \textbf{#1} \hfill \textit{#2} \\
+  \textit{#3} \hfill \textit{#4}
+}
+
+\newcommand{\proj}[3]{%
+  \textbf{#1} \; {\small #2} \hfill \textit{\small #3}
+}
+
+\setlist[itemize]{leftmargin=14pt, itemsep=0pt, topsep=1pt, parsep=0pt, partopsep=0pt}
+
+\newcommand{\sep}{\; \textcolor{gray}{|} \;}
+
+\begin{document}
+
+% ---------- Header ----------
+\begin{center}
+  {\Huge \textbf{Naga Sai Rahul Vudumula}} \\[5pt]
+  \small
+  +91 8919490495
+  \sep \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com}
+  \sep \href{https://linkedin.com/in/naga-sai-rahul-vudumula-93419524b}{linkedin.com/in/naga-sai-rahul-vudumula} \\[3pt]
+  \href{https://github.com/Rahul21sai}{github.com/Rahul21sai}
+  \sep \href{https://portfolio-website-rosy-nu.vercel.app}{portfolio-website-rosy-nu.vercel.app}
+  \sep Bengaluru, India
+\end{center}
+
+\vspace{1pt}
+\begin{center}
+\small\itshape
+AI/ML engineer and full-stack developer building at the intersection of LLM tooling and production software --- \#62 at HackerRank Orchestrate 2026, top finisher across three national AI hackathons.
+\end{center}
+
+% ---------- Education ----------
+\section*{Education}
+\role{Vellore Institute of Technology -- AP}{Nov 2025}{B.Tech, Computer Science \& Engineering (AI/ML Specialization) --- CGPA: 8.98/10.0}{}
+
+\vspace{-2pt}
+
+% ---------- Experience ----------
+\section*{Experience}
+
+\role{IBM --- Application Developer, Full-Stack (Adobe Experience Manager)}{Nov 2025 -- Present}{Squad\_Sitewide, IBM.com Platform Engineering}{Bengaluru, India}
+\begin{itemize}
+  \item Build and ship reusable components, templates, and workflows for the IBM.com platform using \textbf{Sling Models, HTL, and OSGi}, collaborating cross-functionally to deliver high-quality digital experiences.
+  \item Designed and built an \textbf{AI-powered AEM Orchestrator} that generates HTL + Sling Model component code from LLM prompts with automated Maven builds, cutting manual component scaffolding time.
+  \item Contribute to an internal \textbf{AI tooling initiative} built on IBM's "Bob" MCP system, integrating Jira, GitHub, Figma, and AEM via the Model Context Protocol to streamline developer workflows.
+\end{itemize}
+
+\vspace{3pt}
+\role{Outlier --- AI Model Contributor (LLM Evaluator)}{Nov 2024 -- Jun 2025}{Remote}{}
+\begin{itemize}
+  \item Trained and rubric-evaluated Large Language Model outputs across multiple concurrent projects, improving reasoning quality, factuality, and response alignment.
+  \item Delivered structured feedback into model training pipelines while maintaining consistent quality standards under deadline pressure.
+\end{itemize}
+
+\vspace{-2pt}
+
+% ---------- Projects ----------
+\section*{Projects}
+
+\proj{ReviewMind}{--- Python, GitHub API, OpenAI Codex}{Top 1000, OpenAI $\times$ Outskill AI Builders Hackathon}
+\begin{itemize}
+  \item Built a feedback-driven PR review agent that auto-generates fix PRs via Codex and a repo-mined \texttt{TEAM\_STYLE.md} style guide, cutting manual review cycles.
+\end{itemize}
+
+\vspace{3pt}
+\proj{WanderlustAI}{--- React.js, Node.js, LLM APIs}{6th Place, Google PromptWars In-Person}
+\begin{itemize}
+  \item Placed 6th at Google's offline city hackathon (Hack2Skill $\times$ Google for Developers) with an AI-driven travel itinerary planning agent built in a 24-hour sprint. \href{https://github.com/Rahul21sai/Prompt-Wars-Warmup}{github.com/Rahul21sai/Prompt-Wars-Warmup}
+\end{itemize}
+
+\vspace{3pt}
+\proj{PulseBLR}{--- Next.js, MongoDB, LLM APIs}{Independent Project}
+\begin{itemize}
+  \item Solo-built a full-stack Bangalore tech-events aggregator with an LLM-based auto-tagging pipeline that classifies and surfaces 800+ community events.
+\end{itemize}
+
+\vspace{-2pt}
+
+% ---------- Skills ----------
+\section*{Technical Skills}
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+  \textbf{Languages:} & Java, Python, JavaScript \\[2pt]
+  \textbf{AI / ML:} & LLMs, Prompt Engineering, LangChain, RAG, MCP (Model Context Protocol), NLP, Deep Learning, TensorFlow, PyTorch \\[2pt]
+  \textbf{Full-Stack:} & React.js, Node.js, AEM (HTL / Sling / OSGi), REST APIs \\[2pt]
+  \textbf{Cloud \& Tools:} & AWS, Git, GitHub, Maven \\[2pt]
+  \textbf{Databases:} & MongoDB, PostgreSQL, SQL, Vector DBs \\
+\end{tabularx}
+
+\vspace{-2pt}
+
+% ---------- Achievements ----------
+\section*{Achievements, Leadership \& Certifications}
+\begin{itemize}
+  \item \textbf{\#62}, HackerRank Orchestrate --- August 2026 Edition (24-hour AI build challenge, Bengaluru)
+  \item \textbf{Best Paper Award}, ICOECA 2024 --- GAN-based deep learning research; book chapter, \textit{AI-Powered Tsunami Early Warning Systems}, 2024
+  \item \textbf{Technical Lead, Computer Society of India} --- ran workshops for 100+ students and organized hackathons that grew competition participation
+  \item AWS Certified Cloud Practitioner \;$\cdot$\; IBM Generative \& Agentic AI Foundation \;$\cdot$\; Adobe AEM Sites Developer
+\end{itemize}
+
+\end{document}

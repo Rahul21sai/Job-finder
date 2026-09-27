@@ -1,0 +1,36 @@
+# Optional. Copy to jobfinder.yml to override anything auto-detected.
+# Without this file the profile is assembled from:
+#   ../job hunter/config/profile.yml   (the career-ops clone)
+#   master/*.tex                        (skills come from the resume itself)
+
+author: Naga Sai Rahul Vudumula
+master_tex: master/Rahul_Vudumula_Resume.tex
+
+# Extra titles to search for, on top of the career-ops target_roles.
+target_titles:
+  - Software Development Engineer
+  - Applied AI Engineer
+
+# Extra skills for fit scoring. Skills are read from the master resume's
+# Technical Skills table automatically; add anything not listed there.
+skills: []
+
+locations:
+  - Bengaluru
+  - Hyderabad
+  - Remote
+
+# Postings whose title contains any of these are heavily penalised.
+avoid_titles:
+  - sales
+  - recruiter
+  - manager
+  - director
+  - principal
+  - staff
+
+# Terms the fabrication guard should stop flagging. Add here ONLY when the
+# claim is genuinely true and simply absent from the master resume — e.g. a
+# technology used at work that the one-page resume has no room for.
+# Anything listed here is a claim you must be able to defend in an interview.
+keyword_allowlist: []

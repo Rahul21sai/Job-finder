@@ -1,0 +1,272 @@
+"""Defaults, paths and environment loading for Job Finder.
+
+Everything tunable lives here so no other module reads os.environ directly.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+# ── Paths ────────────────────────────────────────────────────────────────────
+ROOT = Path(__file__).resolve().parent.parent
+
+MASTER_DIR = ROOT / "master"
+OUTPUT_DIR = ROOT / "output"
+DATA_DIR = ROOT / "data"
+JDS_DIR = ROOT / "jds"
+BIN_DIR = ROOT / "bin"
+TESTS_DIR = ROOT / "tests"
+
+DB_PATH = DATA_DIR / "jobfinder.db"
+
+# The career-ops clone next door. Already populated with real profile data, so
+# we read it rather than asking for the same facts twice. Absent is fine.
+#
+# Only profile.yml is used. Its cv.md is deliberately ignored: skills must come
+# from the master .tex, because that is the document actually being submitted
+# and it is the only source that cannot disagree with it.
+CAREER_OPS_DIR = ROOT.parent / "job hunter"
+CAREER_OPS_PROFILE = CAREER_OPS_DIR / "config" / "profile.yml"
+
+
+def _load_dotenv() -> None:
+    """Load .env if present. The API key is not in the shell env on this
+    machine, so this is required rather than a convenience."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(ROOT / ".env")
+
+
+_load_dotenv()
+
+
+def env(key: str, default: str = "") -> str:
+    return os.environ.get(key, default) or default
+
+
+# ── Owner defaults ───────────────────────────────────────────────────────────
+DEFAULT_AUTHOR = "Naga Sai Rahul Vudumula"
+DEFAULT_MASTER_TEX = env("JF_MASTER_TEX",
+                         str(MASTER_DIR / "Rahul_Vudumula_Resume.tex"))
+DEFAULT_OUTPUT = str(OUTPUT_DIR)
+
+# ── LLM ──────────────────────────────────────────────────────────────────────
+DEFAULT_PROVIDER = env("JF_PROVIDER", "anthropic")
+DEFAULT_MAX_TOKENS = 8192
+
+# Call 1 sends only the JD, so it is small. Call 2 must echo the whole resume
+# back, so it needs headroom above the master's own token count.
+METADATA_MAX_TOKENS = 1024
+TAILOR_MAX_TOKENS = 8192
+# Providers sometimes truncate well below the requested max_tokens: a live ICA
+# call with ~3,300 input tokens and max_tokens=8192 stopped after ~900. Call 2
+# retries with a doubled budget when the response never reaches
+# \end{document}. See tailor.tailor_latex.
+TAILOR_ATTEMPTS = 3
+TAILOR_MAX_TOKENS_CEILING = 32768
+# Re-tailor once, shorter, if the compiled PDF spills onto an extra page.
+# A one-page resume that becomes two is a failed submission, and merely
+# warning leaves the user to fix by hand the work this tool exists to remove.
+PAGE_OVERFLOW_RETRY = True
+
+# Ported from resume_studio.html, where the model choices were shaken out
+# against real free-tier rate limits.
+PROVIDERS: dict[str, dict] = {
+    "anthropic": {
+        "model": env("JF_MODEL", "claude-sonnet-5"),
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "key_prefix": "sk-ant",
+        "format": "anthropic",
+        "hint": "console.anthropic.com",
+    },
+    "groq": {
+        # Highest TPM (30K) on the free tier as of the last check.
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "api_key_env": "GROQ_API_KEY",
+        "key_prefix": "gsk_",
+        "format": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "hint": "console.groq.com (free, no card)",
+    },
+    "openai": {
+        "model": "gpt-4o",
+        "api_key_env": "OPENAI_API_KEY",
+        "key_prefix": "sk-",
+        "format": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "hint": "platform.openai.com",
+    },
+    # IBM Consulting Advantage gateway. Reaches Claude models through IBM
+    # infrastructure rather than api.anthropic.com.
+    "ica": {
+        "model": env("ICA_MODEL", "claude-sonnet-5"),
+        "api_key_env": "ICA_API_KEY",
+        "key_prefix": "",          # format unknown; do not validate
+        "format": "ica",
+        # The documented server root. A URL that already includes a namespace
+        # also works — split_namespace() normalises it.
+        "base_url": env("ICA_BASE_URL",
+                        "https://api.nextgen-beta.ica.ibm.com/ica/v1"),
+        "hint": "IBM ICA gateway (ICA UI -> Settings -> API Keys -> ICA APIs)",
+    },
+}
+
+# ── ICA wire format ──────────────────────────────────────────────────────────
+# Matches the published "IBM Consulting Advantage — Developer APIs" OAS 3.0
+# spec, cross-checked against the live gateway.
+#
+#   Server root : https://api.nextgen-beta.ica.ibm.com/ica/v1
+#   Namespaces  : assistants | agents | digital-workforce | chat-models
+#                 (all four share the same request/response shape)
+#   Chat route  : POST /{namespace}/chat/completions   — OpenAI-compatible
+#   Auth        : Authorization: Bearer <developer API key>
+#
+# Credential errors are not one status code. Measured against the live gateway:
+#
+#   empty / malformed key -> 400 {"error":"Invalid icaKey"}
+#   unrecognised key      -> 401 {"error":"Unknown icaKey"}
+#   real but stale key    -> 401 {"error":"Developer API key has expired"}
+#
+# That last one matters: ICA developer keys expire, so a setup that worked last
+# month can fail with the wiring completely intact. ICA_AUTH_ERROR_MARKERS
+# therefore matches on the body text rather than the status code.
+ICA_NAMESPACES = ("chat-models", "assistants", "agents", "digital-workforce")
+ICA_NAMESPACE = env("ICA_NAMESPACE", "chat-models")
+ICA_INVOKE_PATH = env("ICA_INVOKE_PATH", "/chat/completions")
+ICA_REQUEST_STYLE = env("ICA_REQUEST_STYLE", "openai")
+ICA_AUTH_HEADER = env("ICA_AUTH_HEADER", "Authorization")
+ICA_AUTH_PREFIX = env("ICA_AUTH_PREFIX", "Bearer ")
+# Set this instead of the header pair if the probe finds the gateway wants the
+# credential in the request body.
+ICA_AUTH_BODY_FIELD = env("ICA_AUTH_BODY_FIELD", "")
+ICA_TIMEOUT = 300
+# Listing endpoints are slow on this gateway — /agents and /chat-models/models
+# both exceeded 30s during testing, while /chat-models returned in time.
+ICA_LIST_TIMEOUT = 120
+
+# Candidates the probe walks, cheapest discriminator first. A 404 rules out a
+# path regardless of auth.
+ICA_PATH_CANDIDATES = ("/chat/completions", "", "/invoke", "/{model}/invoke",
+                       "/completion", "/{model}/completion", "/{model}",
+                       "/completions")
+ICA_AUTH_CANDIDATES = (
+    ("icaKey", ""),
+    ("ica-key", ""),
+    ("X-ICA-Key", ""),
+    ("ICA-Key", ""),
+    ("ica_key", ""),
+    ("x-api-key", ""),
+    ("apikey", ""),
+    ("Authorization", "Bearer "),
+    ("Authorization", ""),
+    ("Integration-Id", ""),
+)
+# The credential may belong in the body rather than a header.
+ICA_AUTH_BODY_FIELDS = ("icaKey", "ica_key", "api_key", "apikey")
+ICA_STYLE_CANDIDATES = ("openai", "anthropic", "prompt")
+
+# Substrings that mean "the route is right, the credential is not". Needed
+# because this gateway reports auth failures as 400 rather than 401.
+ICA_AUTH_ERROR_MARKERS = ("icakey", "api key", "apikey", "unauthorized",
+                          "invalid key", "forbidden", "authentication",
+                          "not authorized", "invalid token", "expired",
+                          "has expired", "unknown ica")
+
+# ── LaTeX engine ─────────────────────────────────────────────────────────────
+# Resolution order. pdflatex comes FIRST despite tectonic being far easier to
+# install, and the reason is measured rather than stylistic:
+#
+#   tectonic is XeTeX-based and emits U+FB01/U+FB02 for fi/fl, so text extracted
+#   from its PDFs reads "Certiﬁed" and "workﬂows". Every resume previously
+#   submitted via Overleaf (pdflatex) has no ligature glyphs at all. An ATS
+#   doing exact matching on extracted text would miss those words, which
+#   defeats the purpose of this tool. See guards.check_ats_text_fidelity.
+#
+# tectonic remains a good fallback — a slightly worse PDF beats no PDF.
+ENGINE_ORDER = ("pdflatex", "tectonic", "local_tectonic", "cloud")
+
+# A per-user MiKTeX install does not put itself on PATH for an already-running
+# shell, so shutil.which("pdflatex") misses it. Checked after PATH.
+PDFLATEX_SEARCH_DIRS = (
+    Path(env("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+    / "Programs" / "MiKTeX" / "miktex" / "bin" / "x64",
+    Path("C:/Program Files/MiKTeX/miktex/bin/x64"),
+    Path("C:/Program Files (x86)/MiKTeX/miktex/bin"),
+    Path.home() / "AppData" / "Roaming" / "TinyTeX" / "bin" / "windows",
+    Path.home() / ".TinyTeX" / "bin" / "windows",
+)
+
+TECTONIC_VERSION = "0.17.0"
+TECTONIC_URL = (
+    "https://github.com/tectonic-typesetting/tectonic/releases/download/"
+    f"tectonic%40{TECTONIC_VERSION}/tectonic-{TECTONIC_VERSION}-x86_64-pc-windows-msvc.zip"
+)
+# Pinned so an unverified binary is never executed. Taken from GitHub's own
+# release-asset metadata rather than from the bytes we happened to receive:
+# hashing the download and calling that "verified" would only prove the file
+# did not change in transit, not that it is the file upstream published.
+TECTONIC_SHA256 = "f61ce51f0b0ade1015b7de7ef368541c5424e9756ecbd0d7af97d6d48030845f"
+TECTONIC_SIZE = 21060223
+TECTONIC_RELEASE_PAGE = (
+    "https://github.com/tectonic-typesetting/tectonic/releases/tag/"
+    f"tectonic%40{TECTONIC_VERSION}"
+)
+
+# Tectonic's first run downloads the TeX package bundle (charter, titlesec,
+# tabularx, enumitem). Measured at 3m20s on this machine, so 300s left almost
+# no headroom; later runs are fast.
+COMPILE_TIMEOUT_FIRST = 600
+COMPILE_TIMEOUT = 120
+
+# Opt-in only: this uploads the full resume, phone number included, to a third
+# party. Never the default.
+CLOUD_COMPILE_URL = "https://texlive.net/cgi-bin/latexcgi"
+
+OVERLEAF_URL = "https://www.overleaf.com/project"
+
+# ── Discovery ────────────────────────────────────────────────────────────────
+ADZUNA_COUNTRY = "in"
+DISCOVER_TIMEOUT = 20
+USER_AGENT = "Mozilla/5.0 (compatible; job-finder/1.0)"
+
+# Public ATS board endpoints. Every token below was probed live and returned
+# real postings — re-check any time with `jf boards`.
+#
+# Coverage caveat: these are product companies that publish a public board.
+# JPMorgan, Goldman Sachs, Visa and Apple run Workday or Taleo with no public
+# API, so for those use `jf tailor --jd <file>` with the JD pasted in.
+GREENHOUSE_BOARDS: list[str] = [
+    "databricks", "stripe", "datadog", "mongodb", "cloudflare", "brex",
+    "samsara", "elastic", "pinterest", "gitlab", "airbnb", "coinbase",
+    "figma", "reddit", "twilio", "robinhood", "asana", "instacart",
+    "vercel", "discord", "dropbox",
+]
+LEVER_BOARDS: list[str] = ["veeva", "matchgroup"]
+ASHBY_BOARDS: list[str] = ["openai", "ramp", "replit", "linear", "posthog"]
+RSS_FEEDS: list[str] = []
+
+# Boards are fetched concurrently; ~29 sequential requests is needlessly slow.
+DISCOVER_WORKERS = 8
+
+# Board tokens are lowercase slugs, so a posting would otherwise be filed under
+# "openai" — which then lands in the PDF title and filename. Title-casing does
+# not help ("Openai"), so the display names are explicit.
+BOARD_COMPANY_NAMES: dict[str, str] = {
+    "openai": "OpenAI", "gitlab": "GitLab", "mongodb": "MongoDB",
+    "databricks": "Databricks", "stripe": "Stripe", "datadog": "Datadog",
+    "cloudflare": "Cloudflare", "brex": "Brex", "samsara": "Samsara",
+    "elastic": "Elastic", "pinterest": "Pinterest", "airbnb": "Airbnb",
+    "coinbase": "Coinbase", "figma": "Figma", "reddit": "Reddit",
+    "twilio": "Twilio", "robinhood": "Robinhood", "asana": "Asana",
+    "instacart": "Instacart", "vercel": "Vercel", "discord": "Discord",
+    "dropbox": "Dropbox", "veeva": "Veeva", "matchgroup": "Match Group",
+    "ramp": "Ramp", "replit": "Replit", "linear": "Linear",
+    "posthog": "PostHog",
+}
+
+
+def company_name(token: str) -> str:
+    """Display name for a board token, falling back to the token itself."""
+    return BOARD_COMPANY_NAMES.get(token.lower(), token)

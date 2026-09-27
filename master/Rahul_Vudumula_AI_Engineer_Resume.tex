@@ -1,0 +1,152 @@
+%!TEX program = pdflatex
+% AI / ML Engineering master resume — Naga Sai Rahul Vudumula
+% ATS notes: single column, no graphics, no header/footer, standard section
+% names, no inline \textbf in body (it glues keyword tokens on extraction),
+% pdflatex (not XeTeX) so extracted text has no fi/fl ligature glyphs.
+\documentclass[11pt,letterpaper]{article}
+
+% ---------- Packages ----------
+\usepackage[margin=0.5in,top=0.28in,bottom=0.25in]{geometry}
+\usepackage{charter}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{tabularx}
+
+\definecolor{accent}{HTML}{1B4F72}
+
+\hypersetup{
+  colorlinks=true,
+  urlcolor=accent,
+  linkcolor=accent,
+  pdftitle={Naga Sai Rahul Vudumula - AI/ML Engineer Resume},
+  pdfauthor={Naga Sai Rahul Vudumula},
+  pdfsubject={AI/ML Engineer | LLM Applications | RAG | Python | Full-Stack},
+  pdfkeywords={AI Engineer, Machine Learning Engineer, LLM, Large Language Models,
+    Generative AI, Agentic AI, RAG, Retrieval-Augmented Generation, LangChain,
+    Model Context Protocol, MCP, Prompt Engineering, Model Evaluation, Python,
+    Java, JavaScript, TypeScript, TensorFlow, PyTorch, Deep Learning, NLP,
+    GANs, React, Node.js, Next.js, REST APIs, MongoDB, PostgreSQL, SQL,
+    Vector Databases, AWS, Docker, Git, CI/CD},
+  pdfcreator={Naga Sai Rahul Vudumula},
+  pdfproducer={Naga Sai Rahul Vudumula},
+}
+
+\pagestyle{empty}
+\raggedbottom
+\raggedright
+
+% ---------- Section formatting ----------
+\titleformat{\section}
+  {\large\bfseries\color{accent}}
+  {}{0em}{}
+  [\vspace{-2pt}\titlerule\vspace{2pt}]
+\titlespacing*{\section}{0pt}{6pt}{3pt}
+
+% ---------- Custom commands ----------
+\newcommand{\role}[4]{%
+  \textbf{#1} \hfill \textit{#2} \\
+  \textit{#3} \hfill \textit{#4}
+}
+
+\newcommand{\proj}[3]{%
+  \textbf{#1} \; {\small #2} \hfill \textit{\small #3}
+}
+
+\setlist[itemize]{leftmargin=13pt, itemsep=0pt, topsep=1pt, parsep=0pt, partopsep=0pt}
+
+\newcommand{\sep}{\; \textcolor{gray}{|} \;}
+
+\begin{document}
+
+% ---------- Header ----------
+\begin{center}
+  {\Huge \textbf{Naga Sai Rahul Vudumula}} \\[5pt]
+  \small
+  +91 8919490495
+  \sep \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com}
+  \sep \href{https://linkedin.com/in/naga-sai-rahul-vudumula-93419524b}{linkedin.com/in/naga-sai-rahul-vudumula} \\[3pt]
+  \href{https://github.com/Rahul21sai}{github.com/Rahul21sai}
+  \sep \href{https://portfolio-website-rosy-nu.vercel.app}{portfolio-website-rosy-nu.vercel.app}
+  \sep Bengaluru, India
+\end{center}
+
+\vspace{1pt}
+\begin{center}
+\small\itshape
+AI/ML engineer shipping LLM-powered products end to end --- retrieval, agents, evaluation and the systems around them. \\
+Rank 17 of 3,062 at HackerRank Orchestrate 2026 \sep top finisher in three national AI hackathons \sep Claude Certified Architect.
+\end{center}
+
+\vspace{-2pt}
+
+% ---------- Experience ----------
+\section*{Experience}
+
+\role{IBM --- Application Developer, AI Tooling \& Platform Engineering}{Nov 2025 -- Present}{Squad\_Sitewide, IBM.com Platform}{Bengaluru, India}
+\begin{itemize}
+  \item Built an AI-powered AEM Orchestrator that generates production component code (HTL templates, Java Sling Models) from natural-language prompts via LLM APIs, with an automated Maven build watcher --- cutting scaffolding from hours to minutes.
+  \item Shipped 2 QA automation agents on an internal Model Context Protocol platform (Jira, GitHub, Figma, AEM) --- a ticket analyzer that cut test-scope planning from 1--2 hours to 5 minutes per ticket, plus a test-case generator.
+  \item Ship reusable components and workflows for the IBM.com platform using Sling Models, HTL and OSGi on a high-traffic estate.
+\end{itemize}
+
+\vspace{3pt}
+\role{Outlier --- AI Model Evaluator (Large Language Models)}{Nov 2024 -- Jun 2025}{Remote}{India}
+\begin{itemize}
+  \item Rubric-evaluated LLM outputs on text and image tasks, writing adversarial prompts to surface reasoning and factuality gaps and feeding structured corrections into training pipelines.
+\end{itemize}
+
+\vspace{-2pt}
+
+% ---------- Projects ----------
+\section*{Projects}
+
+\proj{PulseBLR}{--- Next.js, MongoDB, LLM APIs, PWA}{Independent Project}
+\begin{itemize}
+  \item Solo-built a Bangalore tech-events platform that aggregates events and connects the local developer community, with an LLM auto-tagging pipeline surfacing 800+ events from noisy multi-source listings.
+\end{itemize}
+
+\vspace{3pt}
+\proj{ReviewMind}{--- Python, Flask, GPT-4o-mini, GitHub API}{Top 1,000 --- OpenAI $\times$ Outskill AI Builders Hackathon}
+\begin{itemize}
+  \item Built a code-review agent that learns team conventions by in-context learning, mines the repo into a generated \texttt{TEAM\_STYLE.md}, and opens automated fix pull requests.
+\end{itemize}
+
+\vspace{3pt}
+\proj{WanderlustAI}{--- React, TypeScript, Gemini API, Firebase}{6th Place --- Google PromptWars}
+\begin{itemize}
+  \item Placed 6th at Google's offline city hackathon (Hack2Skill $\times$ Google for Developers) with an AI travel-planning agent composing itineraries from live Places and Maps data, built in 24 hours.
+\end{itemize}
+
+\vspace{-2pt}
+
+% ---------- Skills ----------
+\section*{Technical Skills}
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+  \textbf{AI / ML:} & LLMs, Prompt Engineering, RAG (LangChain, LlamaIndex, local Llama-2 / Mistral / Gemma), Model Context Protocol (MCP), Agentic Workflows, Model Evaluation, NLP, Deep Learning, GANs, TensorFlow, PyTorch \\[2pt]
+  \textbf{Languages:} & Python, Java, JavaScript, TypeScript, SQL \\[2pt]
+  \textbf{Full-Stack:} & React.js, Next.js, Node.js, Flask, REST APIs, AEM (HTL / Sling / OSGi) \\[2pt]
+  \textbf{Data \& Cloud:} & MongoDB, PostgreSQL, Vector Databases, AWS, Docker, Git, Maven, CI/CD \\
+\end{tabularx}
+
+\vspace{-2pt}
+
+% ---------- Achievements ----------
+\section*{Achievements \& Certifications}
+\begin{itemize}
+  \item \textbf{Rank 17 of 3,062} and \textbf{62 of 15,000+}, HackerRank Orchestrate 2026 \;$\cdot$\; \textbf{6th Place}, Google PromptWars \;$\cdot$\; \textbf{Top 1,000}, OpenAI $\times$ Outskill \;$\cdot$\; \textbf{IBM watsonx Challenge}
+  \item \textbf{Best Paper Award, ICOECA 2024} --- GAN-based deep learning; two published papers
+  \item \textbf{Technical Lead, Computer Society of India} (VIT-AP) --- trained 100+ students, organized hackathons
+  \item Claude Certified \textbf{Architect (Professional)}, Developer \& Associate \;$\cdot$\; IBM Generative \& Agentic AI \;$\cdot$\; AWS Cloud Practitioner \;$\cdot$\; Adobe AEM Developer
+\end{itemize}
+
+\vspace{-2pt}
+
+% ---------- Education ----------
+\section*{Education}
+\textbf{Vellore Institute of Technology -- AP} --- B.Tech CSE, AI \& ML Specialization \sep CGPA 8.98/10.0 \hfill \textit{2021 -- 2025}
+
+\end{document}
