@@ -474,8 +474,11 @@ Every one of these was observed during research, not anticipated.
 
 - **Apple silently returns 0 results if the `format` key is omitted** from the
   POST body.
-- **Careerjet `403`s without a `Referer` header.** v1 is also plaintext HTTP
-  only — use v4 for TLS.
+- **Careerjet *v1* `403`s without a `Referer` header, and is plaintext HTTP
+  only.** Both are v1-specific. **v4 authenticates with HTTP Basic — the API key
+  as username, an empty password — and needs no `Referer` at all.** Use v4. Do
+  not bolt a `Referer` onto it; `locale_code=en_IN` is what scopes results to
+  India, not the location string.
 - **Rippling's `buildId` rotates on every deploy** — re-read it from the HTML
   each run.
 - **Greenhouse `403`s if a body is attached to a GET.**
