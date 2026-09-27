@@ -3,15 +3,23 @@
 Reaches JPMorgan Chase (1,666 open requisitions) and American Express, neither
 of which publishes a Greenhouse/Lever/Ashby board.
 
-Two unobvious things:
+Three unobvious things:
 
-1. **The `finder` parameter is a string with its own internal grammar** — a
+1. **`expand=requisitionList...` is mandatory.** `requisitionList` is a child
+   collection, and Fusion REST does not serialise child collections unless they
+   are named in `expand`. Omit it and the endpoint answers a perfectly healthy
+   HTTP 200 carrying the facet blocks and `TotalJobsCount: 1663` — and no
+   requisitions at all. That is exactly how this adapter shipped, passed its
+   unit tests against a hand-written payload, and returned zero live jobs.
+2. **The `finder` parameter is a string with its own internal grammar** — a
    semicolon after the finder name, commas between its arguments — and it is
    order-sensitive. It is built literally here rather than through
    `urlencode`, which would percent-encode the delimiters into a 400. Only the
    keyword *value* is quoted, so a multi-word keyword cannot break the URL
-   while the delimiters stay literal.
-2. **The host is usually not the vanity domain.**
+   while the delimiters stay literal. `facetsList` makes this worse: its own
+   value is *semicolon*-delimited and sits inside the comma-delimited argument
+   list, so the two delimiters are nested.
+3. **The host is usually not the vanity domain.**
    `careers.americanexpress.com` 302s to `egug.fa.us2.oraclecloud.com`, so the
    host is recorded per company rather than derived from the company name.
 
@@ -30,6 +38,38 @@ from .base import JobPosting, fetch, html_to_text
 REQS_PATH = "/hcmRestApi/resources/latest/recruitingCEJobRequisitions"
 JOB_URL = "https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{req}"
 
+#: MANDATORY — see point 1 in the module docstring. This is the single most
+#: load-bearing string in the file: without it the response has no
+#: `requisitionList` key whatsoever and the adapter reports a dead board.
+#: `.secondaryLocations` is the second segment rather than a separate entry
+#: because it is a grandchild of the resource, and `_location` needs it for the
+#: multi-city requisitions that leave `PrimaryLocation` carrying one city only.
+#:
+#: The candidate-experience page also asks for `flexFieldsFacet.values` here.
+#: Dropped: measured byte-for-byte identical responses with and without it
+#: (180,761 bytes either way at limit=100), and nothing below reads a flexfield.
+EXPAND = "requisitionList.secondaryLocations"
+
+#: Which facets the server should compute. Not used by this adapter — it is here
+#: to make the server compute *fewer* of them. Left out, Oracle returns all
+#: eleven facet blocks (TITLES, LOCATION_LEVEL1..3, ORGANIZATIONS, ...) for
+#: 187,323 bytes; naming three brings that to 180,761. Matching the real
+#: candidate-experience page's request also keeps the call unremarkable.
+FACETS_LIST = "LOCATIONS;WORK_LOCATIONS;CATEGORIES"
+
+#: Requisition description fields, richest first, all concatenated. The live
+#: list payload names them with a `Str` suffix — `ShortDescriptionStr`, not
+#: `ShortDescription`. The un-suffixed spellings are kept as a fallback below
+#: because they are what the resource's own documentation shows.
+#:
+#: `ExternalQualificationsStr` matters beyond completeness: the eligibility gate
+#: parses years-of-experience out of `JobPosting.description`, so if Oracle
+#: starts populating it (null on every JPMC requisition sampled) it must land in
+#: the text rather than be dropped.
+DESCRIPTION_FIELDS = ("ShortDescriptionStr", "ExternalResponsibilitiesStr",
+                      "ExternalQualificationsStr")
+LEGACY_DESCRIPTION_FIELDS = ("ShortDescription", "Description")
+
 #: (host, site_number, company) — verified live, see the plan's Task 1.
 SEEDS = [
     ("jpmc.fa.oraclecloud.com", "CX_1001", "JPMorgan Chase"),
@@ -42,12 +82,16 @@ class BoardError(RuntimeError):
 
 
 def _finder(site_number: str, limit: int, keyword: str) -> str:
-    """`findReqs;siteNumber=CX_1001,limit=20,sortBy=...[,keyword=...]`.
+    """`findReqs;siteNumber=CX_1001,facetsList=A;B;C,limit=20,sortBy=...`.
 
-    Built by concatenation on purpose. The semicolon and the commas are part of
+    Built by concatenation on purpose. The semicolons and the commas are part of
     the finder's own syntax, not URL syntax, and the argument order matters.
+    Note the nesting: `facetsList`'s value is semicolon-delimited and lives
+    inside the comma-delimited argument list, so neither delimiter can be
+    escaped without breaking the other.
     """
     parts = [f"siteNumber={site_number}",
+             f"facetsList={FACETS_LIST}",
              f"limit={limit}",
              "sortBy=POSTING_DATES_DESC"]
     if keyword:
@@ -56,7 +100,7 @@ def _finder(site_number: str, limit: int, keyword: str) -> str:
 
 
 def _url(host: str, site_number: str, keyword: str, limit: int) -> str:
-    return (f"https://{host}{REQS_PATH}?onlyData=true"
+    return (f"https://{host}{REQS_PATH}?onlyData=true&expand={EXPAND}"
             f"&finder={_finder(site_number, limit, keyword)}")
 
 
@@ -86,8 +130,24 @@ def _location(req: dict) -> str:
 
 
 def _description(req: dict) -> str:
-    raw = _text(req.get("ShortDescription") or req.get("Description"))
-    return html_to_text(raw) if raw.strip() else ""
+    """Every populated description field, richest first, joined.
+
+    Falls back to the un-suffixed field names only when none of the `Str`
+    fields carried anything, so a tenant that serves both spellings does not
+    get the same paragraph twice.
+    """
+    blocks: list[str] = []
+    for key in DESCRIPTION_FIELDS:
+        raw = _text(req.get(key)).strip()
+        if raw:
+            blocks.append(html_to_text(raw))
+    if not blocks:
+        for key in LEGACY_DESCRIPTION_FIELDS:
+            raw = _text(req.get(key)).strip()
+            if raw:
+                blocks.append(html_to_text(raw))
+                break
+    return "\n\n".join(block for block in blocks if block)
 
 
 def jobs(host: str, site_number: str, company: str, keyword: str = "",
@@ -102,8 +162,15 @@ def jobs(host: str, site_number: str, company: str, keyword: str = "",
     """
     url = _url(host, site_number, keyword, limit)
     # base.fetch is used rather than a private requests.get so the whole adapter
-    # has one patchable seam. Its Accept header carries application/json plus
-    # */*, so negotiation on this JSON-only resource cannot fail.
+    # has one patchable seam.
+    #
+    # Its Accept header is `text/html,application/json;q=0.9,*/*;q=0.8`, which
+    # prefers HTML on a JSON-only resource and looks like a plausible culprit
+    # for an empty result. It is not: the same request sent with a clean
+    # `Accept: application/json` returns a byte-identical body (21,207 bytes
+    # without `expand`, 22,969 with it, on both). Measured against
+    # jpmc.fa.oraclecloud.com, so do not re-litigate this one — the missing
+    # `expand` was the whole bug.
     try:
         payload = json.loads(fetch(url))
     except (TypeError, ValueError) as exc:
@@ -118,8 +185,11 @@ def jobs(host: str, site_number: str, company: str, keyword: str = "",
     first = items[0] if isinstance(items[0], dict) else {}
     if "requisitionList" not in first:
         raise BoardError(
-            f"{url} answered with items but no requisitionList key. Same "
-            f"hazard as a missing items array: silently zero requisitions."
+            f"{url} answered with items but no requisitionList key "
+            f"(TotalJobsCount={first.get('TotalJobsCount')!r}). Same hazard as "
+            f"a missing items array: silently zero requisitions. If the count "
+            f"is a healthy non-zero number, suspect the expand parameter "
+            f"first — Fusion omits child collections that expand does not name."
         )
 
     source = f"oracle:{host.split('.')[0] or host}"
@@ -136,6 +206,12 @@ def jobs(host: str, site_number: str, company: str, keyword: str = "",
             url=(JOB_URL.format(host=host, site=site_number, req=req_id)
                  if req_id else ""),
             description=_description(req),
+            # Already `YYYY-MM-DD` on the wire; the slice is there so a tenant
+            # serving a full timestamp degrades to the date rather than to junk.
             posted_at=_text(req.get("PostedDate"))[:10],
+            # Oracle's `Id` *is* the employer's requisition number, and referral
+            # ranking scores an exact req match highest. Without this it can only
+            # guess it back out of the apply URL's last path segment.
+            req_id=req_id,
         ))
     return out

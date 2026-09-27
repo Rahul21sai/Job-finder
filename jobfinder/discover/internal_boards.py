@@ -9,10 +9,12 @@ Endpoint tables are module constants on purpose. They are tenant-specific detail
 that only this module can act on, so putting them in `config.py` would make four
 parallel adapters contend for one file for no benefit.
 
-Every fetcher raises `BoardError` when the key it expects at the top level of
-the response is missing. Returning `[]` there would be indistinguishable from
-"this company has no India roles today", which silently shrinks coverage — the
-exact failure mode the design doc calls out (spec §5, Review Focus #4).
+Every fetcher raises `BoardError` when the key it expects is missing from the
+response. Returning `[]` there would be indistinguishable from "this company
+has no India roles today", which silently shrinks coverage — the exact failure
+mode the design doc calls out (spec §5, Review Focus #4). Apple is the one board
+where that key is not at the top level: it lives inside a `res` envelope, and
+reading it off the top level was enough to make the board look dead.
 """
 from __future__ import annotations
 
@@ -31,13 +33,31 @@ AMAZON_RESULT_LIMIT = 100
 
 APPLE_URL = "https://jobs.apple.com/api/v1/search"
 APPLE_DETAILS = "https://jobs.apple.com/en-in/details/{position_id}"
-# Apple rejects the call as a bot unless it looks like it came from the search
-# page, so the Referer is part of the contract, not a courtesy.
+# Sent so the call is attributable to the page it imitates. Measured 2026-09-28:
+# Apple currently answers identically without it (200, same 160 records), so it
+# is no longer load-bearing — but it costs nothing and the endpoint has gated on
+# it before.
 APPLE_REFERER = "https://jobs.apple.com/en-in/search"
 APPLE_INDIA_LOCATION = "postLocation-INDC"
+# The key the location ids go under inside `filters`. This was
+# `postingpostLocation`, which Apple now *silently ignores*: a request carrying
+# it comes back with the unfiltered worldwide total (5,462) and Saudi Arabian
+# and Japanese requisitions on the first page. `locations` — what the search
+# page itself sends — returns 160 records, every one of them in India. Both
+# spellings answer 200, so only the location names in the body reveal which one
+# the server honoured.
+APPLE_LOCATION_FILTER = "locations"
+# Apple wraps the entire result in a top-level `res` object:
+# `{"res": {"searchResults": [...], "totalRecords": 5462, ...}}`. It did not
+# when this adapter was written, and reading `searchResults` off the top level
+# is what made the whole board look dead. Both scopes are checked below, so a
+# revert costs nothing.
+APPLE_ENVELOPE_KEY = "res"
 # MANDATORY. Apple answers HTTP 200 with zero results when the request body
 # carries no `format` key — a silent empty success that is indistinguishable
-# from "no India roles". This is the single most load-bearing constant here.
+# from "no India roles". Re-measured 2026-09-28: with `format`, 160 records;
+# without it, `totalRecords: 0`. This is the single most load-bearing constant
+# here.
 APPLE_DATE_FORMAT = {"longDate": "MMMM D, YYYY", "mediumDate": "MMM D, YYYY"}
 
 ATLASSIAN_URL = "https://www.atlassian.com/endpoint/careers/listings"
@@ -201,15 +221,21 @@ def amazon(query: str,
 # ── Apple ────────────────────────────────────────────────────────────────────
 def apple(query: str, location_id: str = APPLE_INDIA_LOCATION, *,
           page: int = 1) -> list[JobPosting]:
-    """Apple's search API. POST, and the body must carry `format`.
+    """Apple's search API. POST, the body must carry `format`, and the results
+    arrive nested under `res`.
 
     Omit `format` and Apple answers HTTP 200 with `searchResults: []` — not an
     error, not an empty board, just nothing. Validating on status alone would
-    record "Apple has no India roles" against 5,476 live records.
+    record "Apple has no India roles" against 5,462 live records.
+
+    `searchResults` present and empty is therefore ambiguous in principle, but
+    not in practice: this function always sends `format`, so the only way to
+    reach an empty list is a query that genuinely matched nothing (measured
+    against a nonsense query). It returns no postings, like every other board.
     """
     body = {
         "query": query,
-        "filters": {"postingpostLocation": [location_id]},
+        "filters": {APPLE_LOCATION_FILTER: [location_id]},
         "page": page,
         "locale": "en-in",
         "sort": "newest",
@@ -217,11 +243,14 @@ def apple(query: str, location_id: str = APPLE_INDIA_LOCATION, *,
     }
     payload = _post_json(APPLE_URL, body,
                          headers={"Referer": APPLE_REFERER})
-    if not isinstance(payload, dict) or "searchResults" not in payload:
+    results = _apple_results(payload)
+    if results is None:
         raise BoardError("jobs.apple.com returned no 'searchResults' key")
 
     out: list[JobPosting] = []
-    for job in payload.get("searchResults") or []:
+    for job in results:
+        if not isinstance(job, dict):
+            continue
         position_id = str(job.get("positionId") or "")
         out.append(JobPosting(
             source="apple",
@@ -231,24 +260,61 @@ def apple(query: str, location_id: str = APPLE_INDIA_LOCATION, *,
             url=(APPLE_DETAILS.format(position_id=position_id)
                  if position_id else ""),
             description=_text(job.get("jobSummary")),
-            posted_at=_iso_date(job.get("postingDate")),
+            # `postDateInGMT` is a real timestamp ("2026-09-27T07:21:07.801Z");
+            # `postingDate` is rendered through the `format` block above and
+            # arrives as "27 Sept 2026". _iso_date parses both, but only the
+            # first cannot be changed underneath us by a format tweak.
+            posted_at=_iso_date(job.get("postDateInGMT")
+                                or job.get("postingDate")),
+            # `reqId` ("200686019-0321", or "PIPE-…" for pipeline roles) is the
+            # number a referrer would be asked for; `positionId` is the bare
+            # number in the URL. Prefer the former, fall back to the latter.
+            req_id=str(job.get("reqId") or position_id),
         ))
     return out
 
 
+def _apple_results(payload) -> list | None:
+    """The `searchResults` array, from inside the `res` envelope or the top
+    level, whichever this version of the API is using. None means neither.
+
+    Returning None rather than [] is the whole point: the caller has to be able
+    to tell "the key is gone" from "the key is there and empty".
+    """
+    if not isinstance(payload, dict):
+        return None
+    scopes = [payload.get(APPLE_ENVELOPE_KEY), payload]
+    for scope in scopes:
+        if isinstance(scope, dict) and isinstance(scope.get("searchResults"),
+                                                  list):
+            return scope["searchResults"]
+    return None
+
+
 def _apple_location(locations) -> str:
-    """`locations` is a list of {"name": ...}; tolerate bare strings too."""
+    """`locations` is a list of location objects; tolerate bare strings too.
+
+    Each live entry splits the place from the country — `{"name": "Bengaluru",
+    "countryName": "India", ...}` — and only the country-level entries have the
+    two equal. They are rejoined here so a city-only posting does not reach the
+    India filter, the fingerprint and the PDF as a bare "Bengaluru".
+    Multi-location postings are separated with "; ", as in the Atlassian and
+    Oracle adapters, because each part already contains a comma.
+    """
     if isinstance(locations, str):
         return locations
-    names = []
+    names: list[str] = []
     for entry in locations or []:
         if isinstance(entry, dict):
-            name = entry.get("name") or entry.get("city") or ""
+            name = str(entry.get("name") or entry.get("city") or "")
+            country = str(entry.get("countryName") or "")
+            if country and country != name:
+                name = f"{name}, {country}" if name else country
         else:
             name = str(entry)
-        if name:
+        if name and name not in names:
             names.append(name)
-    return ", ".join(names)
+    return "; ".join(names)
 
 
 # ── Atlassian ────────────────────────────────────────────────────────────────
