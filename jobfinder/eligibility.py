@@ -198,6 +198,39 @@ _LEVEL_TOKENS: tuple[tuple[float, tuple[str, ...]], ...] = (
 # engineer, and treating them as level 1 or level 2 would be a guess.
 _ROLE_NOUNS = ("engineer", "developer", "sde")
 
+# Duration spans are stripped from a title BEFORE level tokens are matched.
+#
+# Without this, the digits in an experience range read as a seniority level and
+# the gate rejects roles it should surface. Measured, all four wrong:
+#
+#   "Software Engineer (3-5 years experience)"        -> level 3.0, REJECTED
+#   "Software Engineer (1 - 2 years of experience)"   -> level 2.0
+#   "Software Engineer (2-4 years of experience)"     -> level 2.0
+#   "Backend Engineer (2+ years)"                     -> level 2.0
+#
+# The first is the damaging case: a degree-substitutable requisition thrown out
+# on "title proximity: level 3 is 2 above level 1". A false rejection is the
+# expensive direction — he never sees the req — which is the same reasoning that
+# already kept a bare "4" out of the level-4 tokens. That fix was applied to one
+# digit and the same hole was left open for 2 and 3.
+#
+# Stripping the span rather than dropping digit tokens is what preserves real
+# level digits: "SDE-1", "SWE-2" and "Engineer-II" must keep resolving. The
+# first pattern takes any parenthesised group that mentions years; the second
+# takes a bare span outside brackets.
+_DURATION_SPANS = (
+    re.compile(r"\([^)]*\b(?:years?|yrs?)\b[^)]*\)", re.IGNORECASE),
+    re.compile(r"\b\d+\s*(?:\+|-|–|—|to)?\s*\d*\s*\+?\s*(?:years?|yrs?)\b"
+               r"(?:\s+(?:of\s+)?experience)?", re.IGNORECASE),
+)
+
+
+def _strip_durations(title: str) -> str:
+    out = title or ""
+    for pattern in _DURATION_SPANS:
+        out = pattern.sub(" ", out)
+    return out
+
 
 def _tokens(title: str) -> str:
     """Lowercase the title and turn every separator into a space.
@@ -223,7 +256,7 @@ def title_level(title: str) -> float | None:
     to `eligible` — an unreadable title is an unanswered question, and answering
     it favourably is how a tool starts recommending Principal roles.
     """
-    tokens = _tokens(title)
+    tokens = _tokens(_strip_durations(title))
     if not tokens:
         return None
     for level, needles in _LEVEL_TOKENS:

@@ -216,3 +216,65 @@ def test_at_least_does_not_swallow_a_degree_substitution():
     got = extract_min_years(
         "Bachelor's degree, OR at least 3 years of relevant work experience")
     assert got[1] is True
+
+
+class TestDurationSpansAreNotLevels:
+    """A years-range in the title must not read as a seniority level.
+
+    Found by comparing this gate against career-ops. All four of these were
+    wrong, and the third was actively damaging: a degree-substitutable
+    requisition was rejected with "title proximity: level 3 is 2 above level 1"
+    when the degree satisfies the bar and it should have surfaced. A false
+    rejection is the expensive direction - he never sees the req - which is the
+    same reasoning that already kept a bare "4" out of the level-4 tokens. That
+    guard was applied to one digit and left open for 2 and 3.
+    """
+
+    @pytest.mark.parametrize("title", [
+        "Software Engineer (1 - 2 years of experience in Python, GenAI)",
+        "Software Engineer (2-4 years of experience)",
+        "Software Engineer (3-5 years experience)",
+        "Backend Engineer (2+ years)",
+        "Software Engineer, 3-5 years experience",
+        "Developer (5 to 7 yrs)",
+    ])
+    def test_a_years_range_does_not_set_the_level(self, title):
+        assert title_level(title) == 1.5
+
+    @pytest.mark.parametrize("title,level", [
+        # Real level digits must survive the strip - that is why the fix removes
+        # the duration span rather than dropping digit tokens.
+        ("SDE-1 (FTC)", 1.0),
+        ("SDE 1", 1.0),
+        ("SWE-2", 2.0),
+        ("Software Engineer II", 2.0),
+        ("Engineer-II (2-4 years)", 2.0),
+        ("Senior Software Engineer II", 3.0),
+        ("Senior Software Engineer (5+ years)", 3.0),
+        ("Architect IV", 4.0),
+        ("Staff Engineer (8+ years of experience)", 4.0),
+    ])
+    def test_real_level_tokens_still_resolve(self, title, level):
+        assert title_level(title) == level
+
+    def test_the_damaging_case_is_now_eligible(self):
+        """The regression that matters: verdict, not just label."""
+        class Job:
+            title = "Software Engineer (3-5 years experience)"
+            description = ("Basic Qualifications: Bachelor's degree, OR 3+ "
+                           "years of relevant work experience")
+            location = "IN - Bengaluru, India"
+
+        class Cfg:
+            current_title_level = 1.0
+            max_level_gap = 1.0
+            years_experience_start = "2025-11-01"
+            graduation_year = 2025
+            allow_ftc = False
+
+        class Prof:
+            locations = ["Bangalore", "Bengaluru", "Hyderabad", "India", "Remote"]
+
+        got = assess(Job(), Prof(), Cfg(), today="2026-09-27")
+        assert got.bucket == "eligible", got.reasons
+        assert got.target_level == 1.5
