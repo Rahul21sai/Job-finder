@@ -1,0 +1,491 @@
+"""The eligibility gate: does Rahul actually clear this requisition's bar?
+
+Requisition *scarcity* at this level, not tailoring throughput, is the binding
+constraint — Visa India had 1 requisition at <=2 YOE out of 45, Atlassian India
+0, Salesforce India 0, JPMorgan 0 at SE-I. So the expensive thing is not writing
+an application, it is finding the one opening worth writing for.
+
+The architecture principle, applied literally:
+
+    A bounded LLM that *classifies*, over a deterministic core that *computes*
+    every value, behind an explicit verifier.
+
+Concretely, and this is not negotiable:
+
+  * Python computes every number here — required years, candidate years, title
+    level, the proximity delta. The model computes none of them.
+  * The model's only job is to map a free-text qualifications block to one token
+    from a closed six-member enum. It never returns a number, never returns a
+    justification that affects the outcome.
+  * The model cannot influence control flow. `_classify_band` is the single
+    entry point, it is wrapped in try/except, and its result is admitted only by
+    exact membership in `BANDS`. Anything else — prose, a number, an empty
+    string, `None`, a raised exception — resolves to `UNKNOWN`, which routes to
+    human review and never to a guess in either direction.
+  * The classifier is *injected* as a callable. This module imports no LLM code
+    and performs no I/O, so the gate is exercisable offline and the model is
+    trivially removable.
+
+That is the direct answer to how every commercial tool in this category failed:
+LazyApply answered "Yes" to *needs H-1B sponsorship* for a US citizen across a
+whole batch, Massive leaked its own prompt into a live application, Careerflow
+transposed a graduation year 2015 -> 2025. Every one of those is delegated
+judgement.
+
+Every requisition lands in exactly one of `eligible`, `needs_eyeball` or
+`rejected`. Nothing is silently dropped and nothing is silently included.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+# Reused rather than reimplemented: this already correctly reads
+# "Remote - United States" as restricted and bare "Remote" as unrestricted, and
+# two copies of that filler-word list would eventually disagree about the same
+# location string.
+from .scoring import _remote_region
+
+BANDS = ("NEW_GRAD", "ZERO_TO_TWO", "TWO_TO_FOUR", "FOUR_PLUS", "SENIOR",
+         "UNKNOWN")
+
+BUCKETS = ("eligible", "needs_eyeball", "rejected")
+
+# Days per year including the leap-day average. A calendar-month count would be
+# marginally more precise and considerably harder to read; the difference never
+# reaches a decision boundary at this scale.
+_DAYS_PER_YEAR = 365.25
+
+
+@dataclass
+class Eligibility:
+    """The verdict, plus every deterministic input that produced it.
+
+    `reasons` is populated as the checks run, so a rejection always explains
+    itself and a `needs_eyeball` always says what was unknown.
+    """
+    bucket: str
+    reasons: list[str] = field(default_factory=list)
+    required_min_years: float | None = None
+    degree_substitutable: bool = False
+    llm_band: str | None = None
+    target_level: float | None = None
+    level_gap: float | None = None
+    is_ftc: bool = False
+
+
+# ── Shared text handling ─────────────────────────────────────────────────────
+def _normalise(text: str) -> str:
+    """NFKC-fold and collapse whitespace.
+
+    The NFKC pass is load-bearing, not cosmetic: a JD pasted out of a PDF
+    carries U+FB01 for "fi" and an en dash for a range, and the character
+    budgets in the degree-substitution pattern below only behave predictably
+    against single-spaced text.
+    """
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or "")).strip()
+
+
+# ── Step 1: deterministic YOE extraction ─────────────────────────────────────
+# Checked FIRST, before any plain year pattern. "Bachelor's degree, OR 3+ years
+# of relevant work experience" contains the string "3+ years", so a naive
+# `(\d+)\+ years` regex reads it as a three-year requirement and rejects it.
+# The degree satisfies it. This is the exact wording on Visa REF088653W (posted
+# 24 Sep 2026), the best-matched live requisition found in research, so reading
+# it wrong loses the single best opening in the market.
+#
+# `[^.]` on both gaps keeps the match inside one sentence, so
+# "Bachelor's degree required. 5+ years of Java." does not read as substitutable.
+_DEGREE_OR_YEARS = re.compile(
+    r"(?:bachelor|bachelors|bachelor's|master|masters|degree)"
+    r"[^.]{0,40}?\bor\b[^.]{0,20}?(\d+)\s*\+?\s*years?",
+    re.IGNORECASE,
+)
+
+_PLUS_YEARS = re.compile(r"(\d+)\s*\+\s*(?:years?|yrs?)\b", re.IGNORECASE)
+_RANGE_YEARS = re.compile(
+    r"(\d+)\s*(?:to|-|–|—)\s*(\d+)\s*(?:years?|yrs?)\b", re.IGNORECASE)
+_MINIMUM_YEARS = re.compile(
+    r"minimum\s+(?:of\s+)?(\d+)\s*\+?\s*(?:years?|yrs?)?\b", re.IGNORECASE)
+
+# Phrases that state the requisition is open to someone with no professional
+# track record. Checked after the numeric patterns: an explicit number is
+# stronger evidence than a recruiting adjective.
+_EARLY_CAREER = (
+    "new grad", "new graduate", "recent graduate", "entry level",
+    "entry-level", "fresher", "freshers", "0-2", "0 - 2",
+    "university graduate", "campus hire",
+)
+
+
+def extract_min_years(block: str) -> tuple[float | None, bool]:
+    """(minimum years the requisition demands, degree satisfies it instead).
+
+    `(None, False)` means the block says nothing about years. That is a real
+    answer, not a failure — it is what routes the requisition to Step 2, and if
+    Step 2 is also silent, to human review. It must never read as zero.
+    """
+    text = _normalise(block)
+    if not text:
+        return None, False
+
+    match = _DEGREE_OR_YEARS.search(text)
+    if match:
+        # The number is still reported: a caller may want to know the alternative
+        # bar even though the degree clears it.
+        return float(match.group(1)), True
+
+    match = _PLUS_YEARS.search(text)
+    if match:
+        return float(match.group(1)), False
+
+    match = _RANGE_YEARS.search(text)
+    if match:
+        # The lower bound is the bar. The upper bound is a preference.
+        return float(match.group(1)), False
+
+    match = _MINIMUM_YEARS.search(text)
+    if match:
+        return float(match.group(1)), False
+
+    lowered = text.lower()
+    if any(phrase in lowered for phrase in _EARLY_CAREER):
+        return 0.0, False
+
+    return None, False
+
+
+# ── Step 3: deterministic title proximity ────────────────────────────────────
+# Encodes the 22%-vs-4% response-rate finding: applying one level up is worth
+# doing, two levels up is not worth the postage.
+#
+# Ordered most senior first and returned on the first hit, so
+# "Senior Software Engineer II" is 3.0 (Senior) and not 2.0 (II). A senior
+# requisition that resolved to its junior suffix would be exactly the kind of
+# silent over-inclusion this gate exists to prevent.
+_LEVEL_TOKENS: tuple[tuple[float, tuple[str, ...]], ...] = (
+    (5.0, ("manager", "director", "head", "vp", "vice president", "chief")),
+    # "iv" is here and a bare "4" deliberately is not. "Architect IV" is a real
+    # title form, while titles in this dataset routinely embed a year range —
+    # "Software Engineer (1 - 2 years of experience in Python, GenAI)" is the
+    # live Visa wording — and a bare digit token would read the "4" in
+    # "(2-4 years)" as level 4 and silently reject an eligible requisition.
+    # A false rejection is the expensive direction: he never sees the req.
+    (4.0, ("staff", "principal", "lead", "distinguished", "architect", "iv")),
+    (3.0, ("senior", "sr", "iii", "3")),
+    (2.0, ("ii", "2", "intermediate")),
+    (1.0, ("i", "1", "associate", "junior", "jr", "graduate", "trainee",
+           "apprentice")),
+)
+
+# A role noun with no level token at all sits between 1 and 2: these are the
+# requisitions that are genuinely open to both a first-jobber and a two-year
+# engineer, and treating them as level 1 or level 2 would be a guess.
+_ROLE_NOUNS = ("engineer", "developer", "sde")
+
+
+def _tokens(title: str) -> str:
+    """Lowercase the title and turn every separator into a space.
+
+    This is what makes the hyphenated and parenthesised level digits resolve:
+    "SDE-1", "SWE-2", "Engineer-II" and "SDE-1 (FTC)" all become space-delimited
+    before matching, so the digit is a token in its own right rather than being
+    glued to the acronym by a hyphen a `\\s` boundary would never cross.
+    """
+    folded = unicodedata.normalize("NFKC", title or "").lower()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", folded)).strip()
+
+
+def _has_token(haystack: str, token: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])",
+                     haystack) is not None
+
+
+def title_level(title: str) -> float | None:
+    """The requisition's level on the 1-5 scale, or None if unreadable.
+
+    None is not a synonym for junior. Step 4 routes it to `needs_eyeball`, never
+    to `eligible` — an unreadable title is an unanswered question, and answering
+    it favourably is how a tool starts recommending Principal roles.
+    """
+    tokens = _tokens(title)
+    if not tokens:
+        return None
+    for level, needles in _LEVEL_TOKENS:
+        if any(_has_token(tokens, needle) for needle in needles):
+            return level
+    if any(_has_token(tokens, noun) for noun in _ROLE_NOUNS):
+        return 1.5
+    return None
+
+
+# ── Step 4 helper: fixed-term detection ──────────────────────────────────────
+# Amazon posts "SDE-1 (FTC)" requisitions that read as fully eligible on every
+# other axis and are contract roles. Deterministic, because a model asked
+# "is this a contract role?" is a model given a veto.
+_FTC_PHRASES = ("fixed term", "fixed-term", "fixedterm", "contract role",
+                "contractual", "contract position", "temporary contract")
+_FTC_TOKEN = re.compile(r"\bftc\b", re.IGNORECASE)
+
+
+def is_fixed_term(title: str, description: str) -> bool:
+    haystack = f"{title or ''} {description or ''}".lower()
+    if any(phrase in haystack for phrase in _FTC_PHRASES):
+        return True
+    return _FTC_TOKEN.search(haystack) is not None
+
+
+# ── Step 3.5: the candidate's own experience, computed at runtime ────────────
+def _parse_date(value) -> date | None:
+    """Accept a date, a datetime, or an ISO "YYYY-MM-DD" string."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not value:
+        return None
+    try:
+        return datetime.strptime(str(value).strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _candidate_yoe(cfg, today=None, from_graduation: bool = False) -> float:
+    """Years of experience as of `today`, on the requested counting basis.
+
+    Two bases because employers count differently: Amazon counts from
+    graduation, so its "1+ years of non-internship professional software
+    development" is satisfied months before a strict employment-start count
+    says so.
+
+    Never cached and never stored. A hardcoded "0.9 years" goes stale in weeks
+    and starts rejecting requisitions he has since become eligible for — the
+    eligible set is supposed to widen as time passes.
+    """
+    end = _parse_date(today) or date.today()
+    start = None
+    if from_graduation:
+        year = getattr(cfg, "graduation_year", None)
+        if year:
+            try:
+                start = date(int(year), 6, 1)
+            except (TypeError, ValueError):
+                start = None
+    if start is None:
+        # Also the fallback when a graduation basis was asked for but no
+        # graduation year is configured: a stricter count, never a looser one.
+        start = _parse_date(getattr(cfg, "years_experience_start", None))
+    if start is None:
+        return 0.0
+    return max(0.0, (end - start).days / _DAYS_PER_YEAR)
+
+
+# ── Step 2: the bounded LLM classification ───────────────────────────────────
+# The only prompt in this module, and the only thing the model is ever asked.
+# The caller passes the qualifications block alone — not the whole JD, not the
+# resume — and gets back one token. `{block}` is the sole placeholder; there are
+# no literal braces, so `.format(block=...)` is safe.
+CLASSIFY_PROMPT = """You are a classifier. Read the job requirements text below \
+and decide how many years of professional experience the requisition demands.
+
+Reply with EXACTLY ONE of these six tokens:
+
+NEW_GRAD      no professional experience required; internships or projects suffice
+ZERO_TO_TWO   up to roughly two years required
+TWO_TO_FOUR   roughly two to four years required
+FOUR_PLUS     more than roughly four years required
+SENIOR        senior, staff, principal or lead scope
+UNKNOWN       the text does not say, or you are not sure
+
+Rules:
+- Output the token and nothing else. No explanation, no punctuation, no prose.
+- Never output a number, a range, a year count, or a sentence.
+- Do not restate the text. Do not hedge. Do not add a preamble.
+- If the text is empty, ambiguous, or you are unsure, output UNKNOWN.
+
+Job requirements text:
+---
+{block}
+---"""
+
+
+def _classify_band(classify, block: str) -> str:
+    """Run the injected classifier and admit a `BANDS` member or `UNKNOWN`.
+
+    The single point at which model output enters this module, and the reason it
+    can never influence control flow:
+
+      * any exception becomes UNKNOWN — the classifier cannot abort the gate.
+        `Exception` and not `BaseException`, deliberately: KeyboardInterrupt,
+        SystemExit and asyncio.CancelledError are the operator or the runtime
+        tearing the process down, not a model answer, and converting a Ctrl-C
+        into "needs a human read" would be worse than letting it travel. Every
+        failure a model or an HTTP client can produce is an `Exception`;
+      * a non-string return becomes UNKNOWN — the classifier cannot return a
+        number;
+      * the reply is admitted only by *exact* membership in BANDS after
+        stripping whitespace and a trailing period. We deliberately do not
+        search for a band name inside a longer reply: that would let a chatty
+        model smuggle a decision inside prose, which is precisely how "Massive
+        leaked its own prompt into a live application" happens.
+
+    Downgrading to UNKNOWN is never a rejection. It routes to human review.
+    """
+    try:
+        raw = classify(block)
+    except Exception:
+        return "UNKNOWN"
+    if not isinstance(raw, str):
+        return "UNKNOWN"
+    token = raw.strip().strip(".").strip().upper()
+    return token if token in BANDS else "UNKNOWN"
+
+
+# How each band resolves. Only TWO_TO_FOUR depends on a number, and Python
+# supplies the number.
+_SATISFIED, _FAILED, _UNKNOWN = "satisfied", "failed", "unknown"
+
+
+def _band_verdict(band: str, candidate_yoe: float) -> str:
+    if band in ("NEW_GRAD", "ZERO_TO_TWO"):
+        return _SATISFIED
+    if band == "TWO_TO_FOUR":
+        return _SATISFIED if candidate_yoe >= 2.0 else _FAILED
+    if band in ("FOUR_PLUS", "SENIOR"):
+        return _FAILED
+    return _UNKNOWN
+
+
+# ── Step 4: the verifier ─────────────────────────────────────────────────────
+def _location_ok(job, profile) -> tuple[bool, str]:
+    """(eligible, reason). India, or remote with no region restriction."""
+    location = _normalise(getattr(job, "location", "") or "").lower()
+    places = [p for p in getattr(profile, "locations", None) or []
+              if (p or "").strip().lower() != "remote"]
+    if not location:
+        # A missing location is not a rejection — Workday list payloads often
+        # carry one and often do not. It is judged by the other checks.
+        return True, "location not stated"
+    if any(_has_token(_tokens(location), _tokens(place)) for place in places
+           if _tokens(place)):
+        return True, f"location matches: {getattr(job, 'location', '')}"
+    if "remote" in location:
+        region = _remote_region(location)
+        if region:
+            return False, f"remote but restricted to {region}"
+        return True, "remote, region unspecified"
+    return False, f"location outside targets: {getattr(job, 'location', '')}"
+
+
+def assess(job, profile, cfg, *, today=None, classify=None,
+           counts_from_graduation: bool = False) -> Eligibility:
+    """Judge one requisition. Returns exactly one of the three buckets.
+
+    `classify` is an injected callable `(block: str) -> str` returning a `BANDS`
+    member. `None` skips Step 2 entirely and falls through to `needs_eyeball` —
+    no classifier means unknown, not eligible.
+
+    `counts_from_graduation` is set by the adapter, not inferred here: Amazon
+    counts YOE from graduation and most employers do not.
+
+    Bucket precedence, and the order is the whole safety argument:
+
+      1. A *definite* failing check — FTC, location, title proximity, or a
+         computed YOE shortfall — is `rejected`, with the failing check named.
+      2. Otherwise any *unknown* — an unreadable title, or a YOE question that
+         neither the regex nor the classifier could answer — is
+         `needs_eyeball`.
+      3. Only a requisition that passed every check on deterministic evidence
+         is `eligible`.
+
+    So nothing is silently dropped and nothing is silently included, and an
+    UNKNOWN never becomes a guess in either direction.
+    """
+    reasons: list[str] = []
+    rejections: list[str] = []
+    unknowns: list[str] = []
+
+    title = getattr(job, "title", "") or ""
+    description = getattr(job, "description", "") or ""
+
+    current_level = float(getattr(cfg, "current_title_level", 1.0) or 1.0)
+    max_gap = float(getattr(cfg, "max_level_gap", 1.0) or 1.0)
+    allow_ftc = bool(getattr(cfg, "allow_ftc", False))
+
+    # -- fixed term -----------------------------------------------------------
+    ftc = is_fixed_term(title, description)
+    if ftc and not allow_ftc:
+        rejections.append("fixed-term contract role and allow_ftc is false")
+    elif ftc:
+        reasons.append("fixed-term contract role, allowed by config")
+
+    # -- location -------------------------------------------------------------
+    ok, why = _location_ok(job, profile)
+    (reasons if ok else rejections).append(why)
+
+    # -- Step 3: title proximity ---------------------------------------------
+    level = title_level(title)
+    gap = None if level is None else round(level - current_level, 2)
+    if level is None:
+        unknowns.append("title level unreadable; needs a human read")
+    elif gap > max_gap:
+        rejections.append(
+            f"title proximity: level {level:g} is {gap:g} above level "
+            f"{current_level:g}, over the {max_gap:g} limit")
+    else:
+        reasons.append(f"title proximity: level {level:g}, gap {gap:g}")
+
+    # -- Step 1, then Step 3.5: how many years, and does he have them? --------
+    required, degree_substitutable = extract_min_years(description)
+    candidate_yoe = _candidate_yoe(cfg, today, counts_from_graduation)
+    basis = "graduation" if counts_from_graduation else "employment start"
+    band: str | None = None
+
+    if degree_substitutable:
+        # The degree clears the bar regardless of the number beside it.
+        yoe_verdict = _SATISFIED
+        reasons.append(
+            f"degree-substitutable: a degree satisfies the {required:g}-year "
+            f"alternative")
+    elif required is not None:
+        yoe_verdict = _SATISFIED if required <= candidate_yoe else _FAILED
+        note = (f"requires {required:g}y, has {candidate_yoe:.1f}y "
+                f"from {basis}")
+        (reasons if yoe_verdict == _SATISFIED else rejections).append(note)
+    elif classify is None:
+        # Step 2 is skipped entirely. Silence is not a zero.
+        yoe_verdict = _UNKNOWN
+        unknowns.append("no years stated and no classifier available")
+    else:
+        # -- Step 2: the only model call, and it decides nothing on its own --
+        band = _classify_band(classify, description)
+        yoe_verdict = _band_verdict(band, candidate_yoe)
+        if yoe_verdict == _UNKNOWN:
+            unknowns.append(f"classifier returned {band}")
+        else:
+            note = (f"classifier band {band} against {candidate_yoe:.1f}y "
+                    f"from {basis}")
+            (reasons if yoe_verdict == _SATISFIED else rejections).append(note)
+
+    # -- the verdict ----------------------------------------------------------
+    if rejections:
+        bucket = "rejected"
+        reasons = rejections + reasons
+    elif unknowns:
+        bucket = "needs_eyeball"
+        reasons = unknowns + reasons
+    else:
+        bucket = "eligible"
+
+    return Eligibility(
+        bucket=bucket,
+        reasons=reasons,
+        required_min_years=required,
+        degree_substitutable=degree_substitutable,
+        llm_band=band,
+        target_level=level,
+        level_gap=gap,
+        is_ftc=ftc,
+    )

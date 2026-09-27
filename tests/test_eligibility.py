@@ -1,0 +1,191 @@
+import pytest
+from jobfinder.eligibility import (
+    assess, title_level, extract_min_years, is_fixed_term, BANDS)
+
+
+class Job:
+    def __init__(self, title, description="", location="Bengaluru, India"):
+        self.title, self.description, self.location = title, description, location
+
+
+class Cfg:
+    current_title_level = 1.0
+    max_level_gap = 1.0
+    years_experience_start = "2025-11-01"
+    graduation_year = 2025
+    allow_ftc = False
+
+
+class Profile:
+    locations = ["Bangalore", "Bengaluru", "Hyderabad", "India", "Remote"]
+
+
+CFG, PROF, TODAY = Cfg(), Profile(), "2026-09-27"
+
+
+# ---- Step 3: title level ----------------------------------------------------
+@pytest.mark.parametrize("title,level", [
+    ("Associate Software Engineer", 1.0),
+    ("Software Engineer I", 1.0),
+    ("Graduate Engineer Trainee", 1.0),
+    ("Software Engineer", 1.5),
+    ("Backend Developer", 1.5),
+    ("Software Engineer II", 2.0),
+    ("Intermediate Backend Engineer", 2.0),
+    ("Senior Software Engineer", 3.0),
+    ("Sr. Software Engineer", 3.0),
+    ("Staff Software Engineer", 4.0),
+    ("Principal Engineer", 4.0),
+    ("Engineering Manager", 5.0),
+])
+def test_title_level(title, level):
+    assert title_level(title) == level
+
+
+# ---- Step 1: YOE extraction -------------------------------------------------
+@pytest.mark.parametrize("block,years,degree_sub", [
+    ("3+ years of experience", 3.0, False),
+    ("2-4 years of relevant experience", 2.0, False),
+    ("1+ years of non-internship professional software development", 1.0, False),
+    ("Minimum 5 years", 5.0, False),
+    # Review Focus #2 - the exact Visa REF088653W pattern. A naive regex
+    # rejects this; the degree satisfies it.
+    ("Bachelor's degree, OR 3+ years of relevant work experience", 3.0, True),
+    ("Bachelors degree or 2+ years of experience", 2.0, True),
+    ("", None, False),
+    ("Strong communication skills", None, False),
+])
+def test_extract_min_years(block, years, degree_sub):
+    assert extract_min_years(block) == (years, degree_sub)
+
+
+# ---- Step 4: the verifier ---------------------------------------------------
+def test_visa_degree_substitution_is_eligible():
+    job = Job("Software Engineer (1 - 2 years of experience in Python, GenAI)",
+              "Basic Qualifications: Bachelor's degree, OR 3+ years of "
+              "relevant work experience", "IN - Bengaluru, India")
+    r = assess(job, PROF, CFG, today=TODAY)
+    assert r.bucket == "eligible", r.reasons
+    assert r.degree_substitutable is True
+
+
+def test_senior_title_is_rejected_on_proximity():
+    job = Job("Senior Software Engineer - Backend",
+              "1+ years of experience", "Bengaluru, India")
+    r = assess(job, PROF, CFG, today=TODAY)
+    assert r.bucket == "rejected"
+    assert any("proximity" in x for x in r.reasons)
+
+
+def test_test_automation_role_is_not_special_cased_here():
+    # Scoring owns the QA penalty (Task 5). The gate only judges level and YOE,
+    # so a QA role at the right level legitimately passes THIS check.
+    job = Job("Associate Software Engineer - Test Automation",
+              "0-2 years", "India - Hyderabad")
+    assert assess(job, PROF, CFG, today=TODAY).bucket == "eligible"
+
+
+def test_empty_qualifications_goes_to_needs_eyeball():
+    # Review Focus #1 - the common case for Workday, whose list payload has no
+    # description at all. Must not be silently eligible OR silently rejected.
+    r = assess(Job("Software Engineer", ""), PROF, CFG, today=TODAY)
+    assert r.bucket == "needs_eyeball"
+
+
+def test_llm_is_only_consulted_when_regex_finds_nothing():
+    calls = []
+    def classify(block):
+        calls.append(block)
+        return "ZERO_TO_TWO"
+    job = Job("Software Engineer", "3+ years of experience")
+    assess(job, PROF, CFG, today=TODAY, classify=classify)
+    assert calls == []          # regex sufficed; no spend
+
+
+def test_llm_band_used_when_regex_silent():
+    job = Job("Software Engineer", "We want a strong builder who ships.")
+    r = assess(job, PROF, CFG, today=TODAY, classify=lambda b: "ZERO_TO_TWO")
+    assert r.bucket == "eligible"
+    assert r.llm_band == "ZERO_TO_TWO"
+
+
+@pytest.mark.parametrize("bad", ["garbage", "", "  ", "ELIGIBLE", None])
+def test_out_of_enum_llm_response_becomes_unknown(bad):
+    job = Job("Software Engineer", "A builder who ships.")
+    r = assess(job, PROF, CFG, today=TODAY, classify=lambda b: bad)
+    assert r.llm_band == "UNKNOWN"
+    assert r.bucket == "needs_eyeball"
+
+
+def test_llm_exception_becomes_unknown_not_a_crash():
+    def boom(block):
+        raise RuntimeError("api down")
+    job = Job("Software Engineer", "A builder who ships.")
+    r = assess(job, PROF, CFG, today=TODAY, classify=boom)
+    assert r.bucket == "needs_eyeball"
+
+
+@pytest.mark.parametrize("band,expected", [
+    ("NEW_GRAD", "eligible"), ("ZERO_TO_TWO", "eligible"),
+    ("TWO_TO_FOUR", "rejected"),      # candidate_yoe ~0.9 at TODAY
+    ("FOUR_PLUS", "rejected"), ("SENIOR", "rejected"),
+])
+def test_band_to_bucket(band, expected):
+    job = Job("Software Engineer", "A builder who ships.")
+    assert assess(job, PROF, CFG, today=TODAY,
+                  classify=lambda b: band).bucket == expected
+
+
+# ---- Step 3.5: clock-dependent, Review Focus #3 -----------------------------
+def test_amazon_counts_from_graduation():
+    # "1+ years" is NOT satisfied by employment start (Nov 2025 -> 0.9y at
+    # 2026-09-27) but IS satisfied counting from graduation (mid-2025 -> 1.3y).
+    job = Job("Software Development Engineer",
+              "1+ years of non-internship professional software development")
+    strict = assess(job, PROF, CFG, today=TODAY, counts_from_graduation=False)
+    grad = assess(job, PROF, CFG, today=TODAY, counts_from_graduation=True)
+    assert strict.bucket == "rejected"
+    assert grad.bucket == "eligible"
+
+
+def test_eligibility_widens_as_time_passes():
+    # The same requisition that is out of reach today is in reach later. This
+    # is why YOE must be computed at runtime and never stored.
+    job = Job("Software Engineer", "2+ years of experience")
+    assert assess(job, PROF, CFG, today="2026-09-27").bucket == "rejected"
+    assert assess(job, PROF, CFG, today="2027-12-01").bucket == "eligible"
+
+
+# ---- Step 4: FTC and location ----------------------------------------------
+@pytest.mark.parametrize("title,desc,flag", [
+    ("SDE-1 (FTC)", "", True),
+    ("Software Engineer", "This is a fixed-term contract role.", True),
+    ("Software Engineer", "This is a full-time role.", False),
+])
+def test_is_fixed_term(title, desc, flag):
+    assert is_fixed_term(title, desc) is flag
+
+
+def test_ftc_rejected_unless_allowed():
+    job = Job("SDE-1 (FTC)", "1+ years")
+    assert assess(job, PROF, CFG, today=TODAY,
+                  counts_from_graduation=True).bucket == "rejected"
+
+    class Allow(Cfg):
+        allow_ftc = True
+    assert assess(job, PROF, Allow(), today=TODAY,
+                  counts_from_graduation=True).bucket == "eligible"
+
+
+def test_remote_restricted_to_another_region_is_rejected():
+    job = Job("Software Engineer", "0-2 years", "Remote - United States")
+    assert assess(job, PROF, CFG, today=TODAY).bucket == "rejected"
+
+
+def test_every_job_lands_in_exactly_one_bucket():
+    jobs = [Job("Software Engineer", "0-2 years"), Job("Senior Engineer", ""),
+            Job("", ""), Job("Staff Engineer", "8+ years"),
+            Job("SDE I", "Bachelor's degree, OR 3+ years")]
+    for j in jobs:
+        assert assess(j, PROF, CFG, today=TODAY).bucket in (
+            "eligible", "needs_eyeball", "rejected")
