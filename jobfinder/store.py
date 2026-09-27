@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     fit_reasons   TEXT,
     status        TEXT NOT NULL DEFAULT 'new',
     first_seen    TEXT NOT NULL,
-    last_seen     TEXT NOT NULL
+    last_seen     TEXT NOT NULL,
+    eligibility        TEXT,
+    eligibility_reasons TEXT,
+    assessed_at        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS applications (
@@ -51,22 +54,94 @@ CREATE TABLE IF NOT EXISTS applications (
     output_tokens  INTEGER,
     outcome        TEXT NOT NULL DEFAULT 'prepared',
     created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    updated_at     TEXT NOT NULL,
+    channel           TEXT,
+    applied_at        TEXT,
+    first_response_at TEXT,
+    response_kind     TEXT,
+    resume_version    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status    ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_fit       ON jobs(fit_score DESC);
 CREATE INDEX IF NOT EXISTS idx_apps_job       ON applications(job_id);
 CREATE INDEX IF NOT EXISTS idx_apps_outcome   ON applications(outcome);
+-- idx_jobs_eligibility is deliberately NOT here. This script runs before
+-- _migrate(), so on a database created before the eligibility columns existed
+-- the index would reference a column that has not been added yet and every
+-- connect() would fail. _migrate() creates it after the ALTER TABLEs.
 """
 
 # Application lifecycle. 'prepared' means a PDF exists but nothing was sent.
 OUTCOMES = ("prepared", "applied", "screen", "interview", "offer",
             "rejected", "ghosted", "withdrawn")
 
+# How a rejection happened, which is more informative than that it happened.
+# Sub-hour means an ATS form-answer knockout — a field value, not the resume.
+# Days means a human read it. Silence means queue filtering.
+RESPONSE_KINDS = ("knockout", "human", "silence")
+
+# Where the eligibility gate (jobfinder/eligibility.py) puts a requisition.
+ELIGIBILITY_BUCKETS = ("eligible", "needs_eyeball", "rejected")
+
+# Additive-only schema upgrade. The live database is the source of truth: it
+# holds thousands of job rows from sweeps that take twenty minutes of live
+# fetching to reproduce, so columns are added and nothing is ever dropped,
+# renamed or recreated.
+NEW_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "jobs": (
+        ("eligibility", "TEXT"),
+        ("eligibility_reasons", "TEXT"),
+        ("assessed_at", "TEXT"),
+    ),
+    "applications": (
+        ("channel", "TEXT"),
+        ("applied_at", "TEXT"),
+        ("first_response_at", "TEXT"),
+        ("response_kind", "TEXT"),
+        ("resume_version", "TEXT"),
+    ),
+}
+
+# An application with outcome 'prepared' and no applied_at was never actually
+# sent, so it is not part of any funnel. Counting drafts as sent understates
+# every conversion rate, which is how a channel that works gets killed.
+_SENT = "(outcome != 'prepared' OR applied_at IS NOT NULL)"
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an older database up to the current schema, additively.
+
+    `CREATE TABLE IF NOT EXISTS` silently skips a table that already exists, so
+    a database created before the eligibility and channel columns existed never
+    gets them from SCHEMA alone. Each missing column is added with ALTER TABLE
+    guarded by PRAGMA table_info; nothing is dropped, renamed or recreated.
+    Idempotent by construction, so it runs on every connect().
+    """
+    for table, columns in NEW_COLUMNS.items():
+        existing = _table_columns(conn, table)
+        if not existing:            # table absent; SCHEMA above just made it
+            continue
+        for name, declaration in columns:
+            if name not in existing:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+    # Only safe once the column above exists, which is why it is not in SCHEMA.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_eligibility "
+                 "ON jobs(eligibility)")
+    # Committed here rather than left to the caller: connect() is also used
+    # outside session(), and an uncommitted ALTER TABLE is rolled back on close,
+    # which would leave the database unmigrated every single run.
+    conn.commit()
 
 
 def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
@@ -76,6 +151,7 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
 
 
@@ -154,6 +230,46 @@ def set_job_status(conn, job_id: int, status: str) -> None:
                  (status, now(), job_id))
 
 
+# ── Eligibility ──────────────────────────────────────────────────────────────
+def set_eligibility(conn, job_id: int, bucket: str,
+                    reasons: list[str]) -> None:
+    """Record the gate's verdict for one requisition.
+
+    `assessed_at` is stamped here rather than derived, because eligibility is
+    clock-dependent — candidate years of experience grow — so the digest needs
+    to know *when* a verdict was reached to spot newly eligible reqs.
+    """
+    if bucket not in ELIGIBILITY_BUCKETS:
+        raise ValueError(f"bucket must be one of {ELIGIBILITY_BUCKETS}")
+    conn.execute(
+        """UPDATE jobs SET eligibility = ?, eligibility_reasons = ?,
+           assessed_at = ? WHERE id = ?""",
+        (bucket, json.dumps(list(reasons or [])), now(), job_id),
+    )
+
+
+def list_by_eligibility(conn, bucket: str, limit: int = 50) -> list:
+    return conn.execute(
+        """SELECT * FROM jobs WHERE eligibility = ?
+           ORDER BY fit_score DESC NULLS LAST, last_seen DESC LIMIT ?""",
+        (bucket, limit),
+    ).fetchall()
+
+
+def newly_eligible(conn, since: str) -> list:
+    """Requisitions that became eligible after `since` — the alert feed.
+
+    `assessed_at` is always UTC ISO-8601 from now(), so the string comparison is
+    chronological.
+    """
+    return conn.execute(
+        """SELECT * FROM jobs
+           WHERE eligibility = 'eligible' AND assessed_at > ?
+           ORDER BY assessed_at DESC, fit_score DESC NULLS LAST""",
+        (since,),
+    ).fetchall()
+
+
 # ── Applications ─────────────────────────────────────────────────────────────
 def record_application(conn, **fields) -> int:
     fields.setdefault("outcome", "prepared")
@@ -183,6 +299,25 @@ def set_outcome(conn, application_id: int, outcome: str) -> None:
     conn.execute(
         "UPDATE applications SET outcome = ?, updated_at = ? WHERE id = ?",
         (outcome, now(), application_id),
+    )
+
+
+def set_response(conn, application_id: int, kind: str,
+                 at: str | None = None) -> None:
+    """Record the first response to an application, and what kind it was.
+
+    'silence' deliberately leaves `first_response_at` NULL: `responded` counts
+    non-null `first_response_at`, so stamping a timestamp for a non-response
+    would report ghosting as engagement and invert the diagnostic.
+    """
+    if kind not in RESPONSE_KINDS:
+        raise ValueError(f"kind must be one of {RESPONSE_KINDS}")
+    stamp = now()
+    responded_at = None if kind == "silence" else (at or stamp)
+    conn.execute(
+        """UPDATE applications SET response_kind = ?, first_response_at = ?,
+           updated_at = ? WHERE id = ?""",
+        (kind, responded_at, stamp, application_id),
     )
 
 
@@ -220,4 +355,59 @@ def coverage_by_outcome(conn) -> list[sqlite3.Row]:
         """SELECT outcome, COUNT(*) AS n, ROUND(AVG(ats_coverage), 1) AS avg_cov
            FROM applications WHERE ats_coverage IS NOT NULL
            GROUP BY outcome ORDER BY n DESC"""
+    ).fetchall()
+
+
+# ── Channel instrumentation ──────────────────────────────────────────────────
+def channel_funnel(conn) -> list[sqlite3.Row]:
+    """application → response → interview, per channel.
+
+    Channel is the whole point. Measured application-to-offer is 6.4% for a warm
+    referral against 0.18% for cold apply — a 36x gap that stays invisible in
+    his own data unless the funnel is readable per channel.
+
+    Rows expose `channel`, `sent`, `responded`, `interviews`. A NULL or empty
+    channel reports as 'unknown' rather than as a blank label.
+    """
+    return conn.execute(
+        f"""SELECT COALESCE(NULLIF(channel, ''), 'unknown') AS channel,
+                   SUM(CASE WHEN {_SENT} THEN 1 ELSE 0 END) AS sent,
+                   SUM(CASE WHEN first_response_at IS NOT NULL
+                            THEN 1 ELSE 0 END) AS responded,
+                   SUM(CASE WHEN outcome IN ('interview', 'offer')
+                            THEN 1 ELSE 0 END) AS interviews
+           FROM applications
+           GROUP BY COALESCE(NULLIF(channel, ''), 'unknown')
+           ORDER BY sent DESC, channel"""
+    ).fetchall()
+
+
+def response_latency_buckets(conn) -> list[sqlite3.Row]:
+    """How long the first response took, bucketed by what that implies.
+
+    Latency is a diagnostic, not a metric. Under an hour is an ATS form-answer
+    knockout — a field value, not the resume. Days means a human read it.
+    Silence means queue filtering. That turns "I'm being ghosted" into
+    "channel X knocks me out on a form field".
+
+    Rows expose `bucket` and `n`. Derived from the timestamps, independently of
+    the `response_kind` label a human typed, so the two can be cross-checked.
+    Only applications actually sent are counted: silence from a draft that was
+    never submitted is not ghosting.
+    """
+    return conn.execute(
+        f"""SELECT bucket, COUNT(*) AS n FROM (
+                SELECT CASE
+                    WHEN first_response_at IS NULL THEN 'silence'
+                    -- a response whose send time was never recorded: the
+                    -- latency is unknown but a reply is still a reply
+                    WHEN applied_at IS NULL THEN 'human'
+                    WHEN julianday(first_response_at)
+                         - julianday(applied_at) < 1.0 / 24 THEN 'knockout'
+                    ELSE 'human'
+                END AS bucket
+                FROM applications WHERE {_SENT})
+           GROUP BY bucket
+           ORDER BY CASE bucket WHEN 'knockout' THEN 0
+                                WHEN 'human' THEN 1 ELSE 2 END"""
     ).fetchall()
