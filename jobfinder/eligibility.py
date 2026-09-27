@@ -109,6 +109,15 @@ _RANGE_YEARS = re.compile(
     r"(\d+)\s*(?:to|-|–|—)\s*(\d+)\s*(?:years?|yrs?)\b", re.IGNORECASE)
 _MINIMUM_YEARS = re.compile(
     r"minimum\s+(?:of\s+)?(\d+)\s*\+?\s*(?:years?|yrs?)?\b", re.IGNORECASE)
+# "at least N years" and its siblings. Added deliberately rather than left to
+# the classifier: it is probably the second-most-common phrasing after "N+
+# years", and the architecture principle is that Python answers whatever Python
+# can answer. Every requisition that matches here is one that does not spend a
+# token, and - more importantly - one whose verdict is reproducible.
+_AT_LEAST_YEARS = re.compile(
+    r"\b(?:at\s+least|no\s+fewer\s+than|not\s+less\s+than|"
+    r"(?:a\s+)?min(?:\.|imum)?\s+of)\s+(\d+)\s*\+?\s*(?:years?|yrs?)\b",
+    re.IGNORECASE)
 
 # Phrases that state the requisition is open to someone with no professional
 # track record. Checked after the numeric patterns: an explicit number is
@@ -147,6 +156,10 @@ def extract_min_years(block: str) -> tuple[float | None, bool]:
         return float(match.group(1)), False
 
     match = _MINIMUM_YEARS.search(text)
+    if match:
+        return float(match.group(1)), False
+
+    match = _AT_LEAST_YEARS.search(text)
     if match:
         return float(match.group(1)), False
 

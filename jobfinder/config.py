@@ -77,6 +77,55 @@ DEFAULT_AVOID_TITLES = [
 DEFAULT_PROVIDER = env("JF_PROVIDER", "anthropic")
 DEFAULT_MAX_TOKENS = 8192
 
+# Two models, matched to two very different jobs.
+#
+# Tailoring rewrites bullets while leaving every LaTeX command untouched. That
+# is where model quality actually shows, so it uses the provider's default.
+#
+# Eligibility classification returns ONE token from a closed six-member enum.
+# Nothing about that needs a frontier model, and on ICA `claude-haiku-4-5` sits
+# at cost tier 0x against `claude-sonnet-5` at 1.5x — which matters because the
+# ICA budget is 1000 credits/user/week. Volume is small by design (the
+# classifier only runs when the regex finds no years, and only for candidates
+# that already cleared title proximity and location — ~83 of 7,379 on the live
+# database), but 0x makes it free outright.
+#
+# Empty means "use the provider's default model", so a provider without a cheap
+# tier degrades to one model rather than erroring.
+CLASSIFY_MODEL = env("JF_CLASSIFY_MODEL", "claude-haiku-4-5")
+CLASSIFY_MAX_TOKENS = 16          # one enum token; anything longer is a refusal
+
+# ── Eligibility gate ─────────────────────────────────────────────────────────
+# Both dates are inputs to a runtime computation, never a stored YOE number. A
+# hardcoded "0.9 years" would go stale and start rejecting requisitions he has
+# since become eligible for.
+ELIGIBILITY = {
+    # Application Developer at IBM, IC level 1. Eligible iff
+    # target_level - current_title_level <= max_level_gap, so levels 1, 1.5 and
+    # 2 pass and Senior (3) upward is rejected. This encodes the measured
+    # 22%-vs-4% screen-rate gap for title proximity within one level.
+    "current_title_level": float(env("JF_TITLE_LEVEL", "1.0")),
+    "max_level_gap": float(env("JF_MAX_LEVEL_GAP", "1.0")),
+    # IBM start date — the strict employment basis.
+    "years_experience_start": env("JF_EXPERIENCE_START", "2025-11-01"),
+    # Amazon counts experience from graduation, not from employment, so its
+    # "1+ years of non-internship professional" bar clears earlier on that
+    # basis. Adapters flag which basis applies; the gate never infers it.
+    "graduation_year": int(env("JF_GRADUATION_YEAR", "2025")),
+    # Amazon posts SDE-1 (FTC) requisitions that read as fully eligible but are
+    # fixed-term contracts.
+    "allow_ftc": env("JF_ALLOW_FTC", "").lower() in ("1", "true", "yes"),
+}
+
+# ── Notification ─────────────────────────────────────────────────────────────
+# An eligible requisition is a rare event — Visa India had 1 of 45 — so the
+# alert has to reach a phone in hours, not wait for the next time the tool is
+# opened. Telegram over SMTP: nothing to configure, free, instant push.
+# Create a bot by messaging @BotFather; get the chat id from
+# https://api.telegram.org/bot<token>/getUpdates after sending it one message.
+TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
+
 # Call 1 sends only the JD, so it is small. Call 2 must echo the whole resume
 # back, so it needs headroom above the master's own token count.
 METADATA_MAX_TOKENS = 1024
@@ -128,8 +177,15 @@ PROVIDERS: dict[str, dict] = {
         "format": "ica",
         # The documented server root. A URL that already includes a namespace
         # also works — split_namespace() normalises it.
+        #
+        # Service Essentials is the production host and the one that works
+        # reliably. The beta host is `https://api.nextgen-beta.ica.ibm.com/ica/v1`
+        # — note it carries an extra `/ica` path segment that production does
+        # not, so switching hosts means changing the path too, not just the
+        # domain. Pointing at beta by accident is a silent 404, which is exactly
+        # what a stale .env produced here.
         "base_url": env("ICA_BASE_URL",
-                        "https://api.nextgen-beta.ica.ibm.com/ica/v1"),
+                        "https://api.servicesessentials.ibm.com/v1"),
         "hint": "IBM ICA gateway (ICA UI -> Settings -> API Keys -> ICA APIs)",
     },
 }

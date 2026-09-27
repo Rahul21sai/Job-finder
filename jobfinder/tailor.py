@@ -388,11 +388,21 @@ def run(
 
     pages = guards.check_page_count(result.pdf_path, expected)
     fidelity = guards.check_ats_text_fidelity(result.pdf_path)
-    result.guard_results += [pages, fidelity]
+    # The sixth guard. check_ats_text_fidelity only sees ligature glyphs, and a
+    # broken text layer can drop or substitute characters without ever emitting
+    # one - which is how a real submitted resume here passed the ligature check
+    # while AEM, Bengaluru, B.Tech and LangChain were all absent from its
+    # extracted text. The known-literal round-trip is the check that catches it.
+    parse = guards.check_ats_parse(result.pdf_path)
+    result.guard_results += [pages, fidelity, parse]
     if not quiet:
         (report.ok if pages.passed else report.warn)(
             f"{result.page_count} page(s), {result.coverage}% keyword coverage")
         if not fidelity.passed:
             report.warn(fidelity.problems[0])
+        for problem in parse.problems:
+            report.warn(problem)
+        for note in parse.notes:
+            report.warn(note)
 
     return result

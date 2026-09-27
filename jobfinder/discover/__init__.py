@@ -1,20 +1,66 @@
 """Job discovery: fan out across sources, dedupe, score.
 
-Sources deliberately included: official APIs and public ATS boards only.
+Sources deliberately included: official APIs and public ATS boards only. Every
+one of them is either documented by its vendor as public, or explicitly
+permitted in that host's robots.txt:
 
-Deliberately NOT included: LinkedIn and Naukri scraping. Their terms prohibit
-automated access, detection is active, and the penalty is restriction or
-permanent ban of the very account being used to job-hunt. The adapter slot
-below is left documented and empty so the choice stays explicit rather than
-accidental.
+  Greenhouse  "Job Board data is publicly available, so authentication is not
+              required for any GET endpoints."          (their own docs)
+  Lever       "These jobs may be scraped by third parties."
+                                              (their own postings-api repo)
+  Workday     robots.txt Allow: the career sites; /wday/cxs/ not disallowed
+  Unstop      robots.txt Allow: /api/public/* AND explicitly whitelists
+              anthropic-ai and Claude-Web
+  AMD         robots.txt Allow: / with crawl-delay 5, which is honoured
+  Careerjet   a sanctioned affiliate API
+
+REFUSED_SOURCES below records what is deliberately NOT here and why, so each
+gap stays an explicit decision rather than something that looks unfinished.
 """
 from __future__ import annotations
 
-from . import adzuna, ats_boards, manual, rss
+from . import (adzuna, ats_boards, board_registry, careerjet, internal_boards,
+               manual, oracle_hcm, rss, unstop, workday)
 from .base import JobPosting, dedupe, fetch, html_to_text
 
 __all__ = ["JobPosting", "dedupe", "fetch", "html_to_text", "manual",
-           "adzuna", "ats_boards", "rss", "run_sources"]
+           "adzuna", "ats_boards", "rss", "workday", "oracle_hcm",
+           "internal_boards", "careerjet", "unstop", "board_registry",
+           "run_sources", "REFUSED_SOURCES"]
+
+
+# Each entry is a source that could be added and is not. The reason travels
+# with the refusal so a future reader does not read a gap as an oversight, or
+# "fix" it.
+REFUSED_SOURCES = {
+    "linkedin":
+        "User Agreement s8.2 prohibits automated access. It is also the "
+        "account the job search itself depends on, and restriction is "
+        "automated and arrives without warning. No read API has ever existed "
+        "publicly.",
+    "naukri":
+        "robots.txt sets Disallow: / specifically for claudebot, Claude-User "
+        "and Claude-SearchBot. Also recaptcha-gated behind a one-time-use "
+        "nkparam frontend token.",
+    "instahyre":
+        "The API works and the ToS forbids exactly this, verbatim, despite a "
+        "permissive robots.txt. robots.txt is not permission.",
+    "uber":
+        "403 'Missing csrf token.' A CSRF gate is a real access control, not "
+        "an inconvenience.",
+    "remote_first_boards":
+        "RemoteOK, Remotive, Himalayas, Arbeitnow, Jobicy, WeWorkRemotely. "
+        "Measured India coverage is effectively zero (RemoteOK 1 of 99, "
+        "Remotive 18 jobs total with filters ignored, Himalayas 0 of 20, "
+        "Arbeitnow 0 of 286, Jobicy absent from all 55 geo slugs) and "
+        "Jobspresso's feed has been dead since Oct 2020. Integration effort "
+        "with no return.",
+    "smartrecruiters_breezy_probing":
+        "Both answer HTTP 200 with an empty result set for ANY slug, "
+        "including nonsense, so probing cannot distinguish 'not a customer' "
+        "from 'no openings' and would manufacture false positives. Reachable "
+        "by explicit slug, never by discovery.",
+}
 
 
 def run_sources(profile, config_module,
@@ -40,16 +86,74 @@ def run_sources(profile, config_module,
     # Boards and feeds are fetched concurrently: ~29 sequential HTTP round
     # trips against slow endpoints dominates the wall clock otherwise.
     tasks: list[tuple[str, object]] = []
+
+    # config.py's hand-curated tokens, unioned with the boards resolved from the
+    # five source PDFs by tools/probe_ats.py. The registry contributes 28 boards
+    # config.py does not have, worth +483 India roles on top of its 292 - the
+    # curated list is US-tech-centric and only 4% of what it fetches is in
+    # India. Order is preserved and duplicates dropped, so a token in both is
+    # fetched once.
+    registry = board_registry.load()
     for kind, tokens in (("greenhouse", config_module.GREENHOUSE_BOARDS),
                          ("lever", config_module.LEVER_BOARDS),
                          ("ashby", config_module.ASHBY_BOARDS)):
-        if not tokens:
+        merged, seen = [], set()
+        for token in list(tokens) + registry.get(kind, []):
+            if token not in seen:
+                seen.add(token)
+                merged.append(token)
+        extra = len(merged) - len(tokens)
+        if not merged:
             notes.append(f"{kind}: no boards configured "
                          f"(add tokens to {kind.upper()}_BOARDS in config.py)")
             continue
-        for token in tokens:
+        if extra:
+            notes.append(f"{kind}: {len(tokens)} configured + {extra} from "
+                         f"the verified registry")
+        for token in merged:
             tasks.append((f"{kind}:{token}",
                           lambda k=kind, t=token: ats_boards.adapter(k)(t)))
+
+    # Workday and Oracle HCM: the only route to the named target companies.
+    # Probing Greenhouse, Lever and Ashby for JPMorgan, Goldman, Visa, Apple,
+    # Salesforce, Shell and AMD returned 0 boards across 10 slug variants.
+    for tenant, shard, site, company in workday.SEEDS:
+        tasks.append((f"workday:{tenant}",
+                      lambda t=tenant, s=shard, si=site, c=company:
+                      workday.jobs(t, s, si, c)))
+    for host, site_number, company in oracle_hcm.SEEDS:
+        # limit=100 rather than the adapter's default 20: JPMorgan alone has
+        # 1,666 requisitions, and sortBy=POSTING_DATES_DESC means a narrow page
+        # silently truncates to the newest few on a first run.
+        tasks.append((f"oracle:{company}",
+                      lambda h=host, sn=site_number, c=company:
+                      oracle_hcm.jobs(h, sn, c, limit=100)))
+
+    # Four companies with no third-party ATS. Queries are kept short on purpose:
+    # each is one HTTP round trip per query per board, and the fit scorer plus
+    # the eligibility gate do the narrowing afterwards.
+    queries = ("software engineer", "ai engineer")
+    for query in queries:
+        tasks.append((f"amazon:{query}",
+                      lambda q=query: internal_boards.amazon(q)))
+        tasks.append((f"apple:{query}",
+                      lambda q=query: internal_boards.apple(q)))
+        tasks.append((f"amd:{query}",
+                      lambda q=query: internal_boards.amd(q)))
+    # Atlassian takes no query - one call returns every open job.
+    tasks.append(("atlassian", internal_boards.atlassian))
+
+    # Careerjet is the widest free India net found (5,721 SDE Bengaluru hits),
+    # but it needs a free affiliate key.
+    if careerjet.configured():
+        tasks.append(("careerjet",
+                      lambda: careerjet.search_profile(profile)))
+    else:
+        notes.append("careerjet skipped: CAREERJET_API_KEY not set "
+                     "(free key at careerjet.com/partners/api)")
+
+    for query in queries:
+        tasks.append((f"unstop:{query}", lambda q=query: unstop.search(q)))
 
     if config_module.RSS_FEEDS:
         for url in config_module.RSS_FEEDS:

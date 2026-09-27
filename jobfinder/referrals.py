@@ -120,19 +120,37 @@ def _req_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
 
 
+def field(job, name: str, default: str = "") -> str:
+    """Read `name` off a job whether it is an object or a mapping.
+
+    Load-bearing, not defensive politeness. Jobs reach this module from two
+    places with two different access styles: `JobPosting` is a dataclass
+    (attributes), and `store.get_job` returns a `sqlite3.Row` (subscript only,
+    no attribute access at all). A bare `getattr` silently yields "" for every
+    Row, so the company filter matches nothing and `jf referrals` reports "no
+    contacts" against a CSV that plainly has them - which is exactly what it
+    did before this existed.
+    """
+    try:
+        value = job[name]
+    except (TypeError, KeyError, IndexError):
+        value = getattr(job, name, default)
+    return value if value is not None else default
+
+
 def _job_req_id(job) -> str:
     """The job's requisition id.
 
-    JobPosting carries no req_id field (see the plan's shared interface
-    contract), so fall back to the last meaningful path segment of the apply
+    Prefer the employer's own id from `JobPosting.req_id`. When the source did
+    not expose one, fall back to the last meaningful path segment of the apply
     URL - that is where every ATS in this pipeline puts the req number
-    (.../job/REF088653W, .../SWE-99). Without this fallback the highest-value
-    tier could never fire against a real JobPosting.
+    (.../job/REF088653W, .../SWE-99). Without the fallback the highest-value
+    tier could not fire for a source that omits the field.
     """
-    explicit = _req_key(getattr(job, "req_id", "") or "")
+    explicit = _req_key(field(job, "req_id"))
     if explicit:
         return explicit
-    url = (getattr(job, "url", "") or "").split("?")[0].split("#")[0]
+    url = field(job, "url").split("?")[0].split("#")[0]
     tail = _req_key(url.rstrip("/").rsplit("/", 1)[-1] if "/" in url else "")
     # Length floor: a two-character tail is a page fragment, not a req number,
     # and matching on it would invent referrals that do not exist.
@@ -176,7 +194,7 @@ def _score(contact: Contact, job, job_req: str,
     source (vit_alumni, ibm_alumni, req team page) is the opening line.
     """
     via = f" via {contact.source}" if contact.source else ""
-    company = contact.company or getattr(job, "company", "")
+    company = contact.company or field(job, "company")
 
     if job_req and _req_key(contact.req_id) == job_req:
         return (SAME_REQ,
@@ -209,12 +227,12 @@ def rank(contacts, job, limit: int = 25) -> list[tuple[Contact, float, str]]:
     scored low. Sorted by score descending, then by name so the ordering is
     stable across runs and independent of CSV row order. Truncated to limit.
     """
-    target = _company_key(getattr(job, "company", "") or "")
+    target = _company_key(field(job, "company"))
     if not target:
         return []
 
     job_req = _job_req_id(job)
-    title_tokens = _tokens(getattr(job, "title", "") or "")
+    title_tokens = _tokens(field(job, "title"))
 
     scored: list[tuple[Contact, float, str]] = []
     for contact in contacts or []:

@@ -189,3 +189,30 @@ def test_every_job_lands_in_exactly_one_bucket():
     for j in jobs:
         assert assess(j, PROF, CFG, today=TODAY).bucket in (
             "eligible", "needs_eyeball", "rejected")
+
+
+@pytest.mark.parametrize("block,years", [
+    ("at least 3 years of professional experience", 3.0),
+    ("At least 1 year of software development", 1.0),
+    ("a minimum of 5 years in backend systems", 5.0),
+    ("min. of 2 years of experience", 2.0),
+    ("no fewer than 4 years of relevant work", 4.0),
+    ("not less than 6 years of Java", 6.0),
+])
+def test_at_least_n_years_is_answered_deterministically(block, years):
+    """These used to fall through to the LLM classifier.
+
+    "at least N years" is probably the second-most-common phrasing after
+    "N+ years", and the architecture principle is that Python answers whatever
+    Python can answer - a regex verdict is free and reproducible, a model
+    verdict is neither.
+    """
+    assert extract_min_years(block) == (years, False)
+
+
+def test_at_least_does_not_swallow_a_degree_substitution():
+    # Precedence still matters: the degree clause wins, and the degree is what
+    # satisfies the bar regardless of the number.
+    got = extract_min_years(
+        "Bachelor's degree, OR at least 3 years of relevant work experience")
+    assert got[1] is True

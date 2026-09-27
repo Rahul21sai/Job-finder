@@ -39,3 +39,7 @@ tmp/
 
 # Referral contacts - personal data, never committed
 data/referrals/*.csv
+
+# Backups of .env - same secrets, same rule
+.env.bak-*
+.env.*.bak

@@ -21,13 +21,41 @@ locations:
   - Remote
 
 # Postings whose title contains any of these are heavily penalised.
-avoid_titles:
-  - sales
-  - recruiter
-  - manager
-  - director
-  - principal
-  - staff
+# ⚠ An avoid_titles: key REPLACES the default list, it does not extend it.
+# profile.load_profile does `profile.avoid_titles or DEFAULT_AVOID_TITLES`, so
+# uncommenting a short list here silently stops penalising everything missing
+# from it. This block used to ship active with six terms, which quietly dropped
+# the other thirteen.
+#
+# The full shipped default is below. Uncomment the whole block and edit it, or
+# leave it commented and get all nineteen from config.DEFAULT_AVOID_TITLES.
+#
+# The eight test/QA terms are a career-direction decision, not a judgement about
+# QA work: the owner does AEM component QA verification today and is targeting
+# SDE/AI engineering, and without them the scorer ranked
+# "Associate Software Engineer - Test Automation" at fit 87, above every real
+# SWE role, because "associate" also reads as an early-career signal.
+#
+# avoid_titles:
+#   - sales
+#   - recruiter
+#   - manager
+#   - director
+#   - intern
+#   - principal
+#   - staff
+#   - architect
+#   - support engineer
+#   - qa analyst
+#   - data entry
+#   - test automation
+#   - sdet
+#   - test engineer
+#   - quality engineer
+#   - quality assurance
+#   - release engineer
+#   - automation engineer
+#   - automation platform
 
 # Terms the fabrication guard should stop flagging. Add here ONLY when the
 # claim is genuinely true and simply absent from the master resume — e.g. a

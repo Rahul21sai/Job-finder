@@ -161,8 +161,11 @@ class TestTailorRoute:
 
     def test_guard_verdicts_are_returned_for_the_ui(self, client):
         task = self.run(client, company="Amazon", role="SDE", jd_text=JD)
+        # Six guards. ats_parse was added alongside ats_text; the UI must show
+        # every one, so this list is deliberately exact.
         assert [g["name"] for g in task["guards"]] == [
-            "structure", "fabrication", "length", "page_count", "ats_text"]
+            "structure", "fabrication", "length", "page_count", "ats_text",
+            "ats_parse"]
 
     def test_tailoring_a_stored_job_links_it(self, client):
         job_id = seed_job()
@@ -261,10 +264,16 @@ class TestPipelineRoutes:
 class TestFindRoute:
     def test_reports_source_notes_when_nothing_configured(self, client,
                                                           monkeypatch):
+        from jobfinder.discover import board_registry
         monkeypatch.setattr(config, "GREENHOUSE_BOARDS", [])
         monkeypatch.setattr(config, "LEVER_BOARDS", [])
         monkeypatch.setattr(config, "ASHBY_BOARDS", [])
         monkeypatch.setattr(config, "RSS_FEEDS", [])
+        # Board tokens come from config.py AND data/targets/ats_map.json now, so
+        # emptying the config lists alone leaves 93 registry boards in play.
+        monkeypatch.setattr(board_registry, "load",
+                            lambda *a, **k: {"greenhouse": [], "lever": [],
+                                             "ashby": []})
         monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
         assert client["http"].post("/api/find").status_code == 200
         task = wait_for(client, "find")

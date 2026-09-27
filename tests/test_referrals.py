@@ -131,3 +131,57 @@ def test_module_never_touches_the_database():
     assert not hasattr(referrals, "store")
     assert not any(name.startswith(("save", "persist", "write", "insert"))
                    for name in dir(referrals))
+
+
+class TestJobAccessStyles:
+    """A job reaches rank() as a dataclass OR as a sqlite3.Row.
+
+    JobPosting uses attributes; store.get_job returns a sqlite3.Row, which
+    supports subscripting and has no attribute access at all. rank() originally
+    read the job with a bare getattr, so every Row silently yielded "" and the
+    company filter matched nothing - `jf referrals <id>` reported "no contacts"
+    against a CSV that plainly had them. These pin both styles.
+    """
+
+    CSV = ("name,company,team,function,source,req_id\n"
+           "Asha,Stripe,Internal Systems,engineering,vit_alumni,\n"
+           "Chandra,Okta,Identity,engineering,vit_alumni,\n")
+
+    def _contacts(self, tmp_path):
+        (tmp_path / "c.csv").write_text(self.CSV, encoding="utf-8")
+        return referrals.load_contacts(tmp_path)
+
+    def test_ranks_a_sqlite3_row(self, tmp_path):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE jobs (company TEXT, title TEXT, url TEXT, "
+                     "req_id TEXT)")
+        conn.execute("INSERT INTO jobs VALUES (?,?,?,?)",
+                     ("Stripe", "Software Engineer, Internal Systems",
+                      "https://boards.greenhouse.io/stripe/jobs/SWE-99", ""))
+        row = conn.execute("SELECT * FROM jobs").fetchone()
+        ranked = referrals.rank(self._contacts(tmp_path), row)
+        assert [c.name for c, _, _ in ranked] == ["Asha"]
+
+    def test_ranks_a_real_jobposting(self, tmp_path):
+        from jobfinder.discover.base import JobPosting
+        job = JobPosting(source="greenhouse:stripe", company="Stripe",
+                         title="Software Engineer, Internal Systems",
+                         url="https://x/jobs/SWE-99")
+        ranked = referrals.rank(self._contacts(tmp_path), job)
+        assert [c.name for c, _, _ in ranked] == ["Asha"]
+
+    def test_explicit_req_id_beats_the_url_fallback(self, tmp_path):
+        from jobfinder.discover.base import JobPosting
+        (tmp_path / "c.csv").write_text(
+            "name,company,team,function,source,req_id\n"
+            "Named,Stripe,Other Team,engineering,ibm_alumni,REF-42\n",
+            encoding="utf-8")
+        job = JobPosting(source="workday:stripe", company="Stripe",
+                         title="Software Engineer", url="https://x/jobs/SWE-99",
+                         req_id="REF42")
+        contact, score, _ = referrals.rank(
+            referrals.load_contacts(tmp_path), job)[0]
+        assert contact.name == "Named"
+        assert score == referrals.SAME_REQ

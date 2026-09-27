@@ -20,6 +20,15 @@ class JobPosting:
     posted_at: str = ""
     fit_score: float | None = None
     fit_reasons: list[str] = field(default_factory=list)
+    # The employer's own requisition id, when the source exposes one: Workday's
+    # bulletFields, Oracle's Id, AMD's req_id. Referral ranking scores an exact
+    # req match highest — that is the whole point of the feature — so without
+    # this it can only guess from the apply URL's last path segment.
+    #
+    # Deliberately excluded from `fingerprint`: the same posting syndicated to
+    # an aggregator and to the company's own board carries different ids (or
+    # none), and including it would stop those two collapsing to one row.
+    req_id: str = ""
 
     @property
     def fingerprint(self) -> str:

@@ -219,8 +219,14 @@ class TestMetadataReachesThePdf:
                                        tmp_path):
         result = tailor.run(profile, JD, "Amazon", "SDE", output_dir=tmp_path,
                             quiet=True)
+        # Six guards now. ats_parse joined the list because ats_text only sees
+        # ligature glyphs: a broken text layer can drop or substitute characters
+        # without emitting one, so the known-literal round-trip is what actually
+        # catches it. This assertion exists to fail if a guard is ever silently
+        # dropped from the pipeline - keep it exact.
         assert [g.name for g in result.guard_results] == [
-            "structure", "fabrication", "length", "page_count", "ats_text"]
+            "structure", "fabrication", "length", "page_count", "ats_text",
+            "ats_parse"]
         assert all(g.passed for g in result.guard_results), \
             [(g.name, g.problems) for g in result.guard_results]
 

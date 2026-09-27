@@ -272,10 +272,19 @@ def _fixture_jobs():
 
 class TestFindAndBoards:
     def test_find_with_no_sources_configured(self, cli, monkeypatch, capsys):
+        from jobfinder.discover import board_registry
         monkeypatch.setattr(config, "GREENHOUSE_BOARDS", [])
         monkeypatch.setattr(config, "LEVER_BOARDS", [])
         monkeypatch.setattr(config, "ASHBY_BOARDS", [])
         monkeypatch.setattr(config, "RSS_FEEDS", [])
+        # Board tokens now come from two places: config.py's curated lists and
+        # data/targets/ats_map.json, the 93 boards resolved from the source PDFs.
+        # Emptying only the config lists no longer means "nothing configured",
+        # so the registry has to be silenced too or this asserts the wrong
+        # thing.
+        monkeypatch.setattr(board_registry, "load",
+                            lambda *a, **k: {"greenhouse": [], "lever": [],
+                                             "ashby": []})
         monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
         assert jf.main(["find", "--resume", cli["master"]]) == 0
         printed = capsys.readouterr().out

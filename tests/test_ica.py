@@ -190,7 +190,15 @@ class TestProviderRegistration:
         name, spec = llm.resolve_provider("ica")
         assert name == "ica"
         assert spec["format"] == "ica"
-        assert "ica.ibm.com" in spec["base_url"]
+        # Deliberately not pinned to a subdomain. The gateway has two hosts and
+        # this assertion used to hardcode the beta one:
+        #   beta       https://api.nextgen-beta.ica.ibm.com/ica/v1
+        #   production https://api.servicesessentials.ibm.com/v1
+        # Note production drops the `/ica` path segment, so moving between them
+        # changes the path as well as the domain — a stale .env still pointing
+        # at beta is a silent 404 rather than an auth error.
+        assert spec["base_url"].startswith("https://")
+        assert "ibm.com" in spec["base_url"]
 
     def test_no_key_prefix_validation(self, monkeypatch):
         """The ICA key format is unknown, so it must not be rejected."""
