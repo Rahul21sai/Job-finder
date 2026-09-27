@@ -187,8 +187,14 @@ The actual new capability. Four steps, only one of which involves a model.
   work experience`) are recognised as **satisfiable by the degree** and
   therefore eligible. This exact pattern is what makes Visa REF088653W reachable
   despite a "3+ years" string appearing in it.
-- Explicit early-career phrases (`new grad`, `0-2 years`, `1+ year`,
-  `entry level`, `fresher`, `university graduate`) short-circuit to eligible.
+- Explicit early-career phrases (`new grad`, `0-2 years`, `entry level`,
+  `fresher`, `university graduate`) short-circuit to eligible.
+  **`1+ year` is deliberately NOT on that list.** Amazon's wording is "1+ years
+  of **non-internship professional** software development experience", which a
+  fresher genuinely does not satisfy; it must go through the normal numeric
+  comparison in Step 3.5, where the graduation-basis count decides it. Treating
+  it as a short-circuit would put Amazon SDE-1 requisitions in the digest months
+  before he qualifies.
 
 **Step 2 — bounded LLM classification.** Runs *only* when Step 1 finds no
 signal. Input is the qualifications block alone — not the whole JD, not the
