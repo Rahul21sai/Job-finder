@@ -229,6 +229,7 @@ def jobs(tenant: str, shard: str, site: str, company: str, search: str = "",
     collected: list[JobPosting] = []
     seen = 0
     offset = 0
+    total: int | None = None          # set from the first page only; see below
     while True:
         body = json.dumps({"appliedFacets": {}, "limit": PAGE_LIMIT,
                            "offset": offset, "searchText": search})
@@ -258,10 +259,20 @@ def jobs(tenant: str, shard: str, site: str, company: str, search: str = "",
                     _posting(job, tenant, shard, site, company, today))
         seen += len(page)
 
-        total = payload.get("total")
+        # `total` is only trustworthy on the FIRST page. Measured live against
+        # Salesforce, searchText "Bangalore":
+        #     offset 0 -> total 88     offset 20/40/60 -> total 0
+        # Every later page reports 0. Re-reading it per page made `seen >=
+        # total` true on page two, so every Workday search silently stopped at
+        # 40 - five different tenant searches all returned exactly 40, and
+        # Salesforce Bangalore delivered 40 of its 88. The first page's figure
+        # is kept; an empty page still ends the walk, so a wrong or missing
+        # total can only cost one extra request, never an endless loop.
+        if offset == 0 and isinstance(payload.get("total"), int):
+            total = payload["total"]
         if not page:
             break
-        if isinstance(total, int) and seen >= total:
+        if total is not None and seen >= total:
             break
         offset += PAGE_LIMIT
         if offset > MAX_OFFSET:

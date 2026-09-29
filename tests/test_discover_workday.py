@@ -227,3 +227,55 @@ def test_seeds_carry_the_five_verified_tenants():
     for tenant, shard, site, company in workday.SEEDS:
         assert shard in workday.SHARDS
         assert tenant and site and company
+
+
+class TestTotalIsOnlyReportedOnTheFirstPage:
+    """Measured live against Salesforce, searchText "Bangalore":
+        offset 0 -> total 88     offset 20/40/60 -> total 0
+    Re-reading `total` per page made every Workday search stop at 40 - five
+    different tenant searches all returned exactly 40."""
+
+    @staticmethod
+    def _pages(real_total, page_size=20):
+        """Workday's real shape: total on page one, 0 on every page after."""
+        def fake_post(url, body):
+            offset = json.loads(body)["offset"]
+            remaining = max(0, real_total - offset)
+            page = [{"title": f"Software Engineer {offset + i}",
+                     "externalPath": f"/job/IN-Bengaluru/SWE_{offset + i}",
+                     "locationsText": "IN - Bengaluru, India",
+                     "postedOn": "Posted Today",
+                     "bulletFields": [f"REF{offset + i}"]}
+                    for i in range(min(page_size, remaining))]
+            return json.dumps({"total": real_total if offset == 0 else 0,
+                               "jobPostings": page})
+        return fake_post
+
+    def test_every_page_is_read_when_later_pages_report_zero(self,
+                                                              monkeypatch):
+        monkeypatch.setattr(workday, "_post", self._pages(88))
+        monkeypatch.setattr(workday.time, "sleep", lambda s: None)
+        out = workday.jobs("salesforce", "wd12", "External_Career_Site",
+                           "Salesforce", "Bangalore")
+        assert len(out) == 88
+
+    def test_it_stops_at_the_first_page_total(self, monkeypatch):
+        """No extra request once the first page's total is reached."""
+        calls = []
+        inner = self._pages(30)
+
+        def counting(url, body):
+            calls.append(json.loads(body)["offset"])
+            return inner(url, body)
+
+        monkeypatch.setattr(workday, "_post", counting)
+        monkeypatch.setattr(workday.time, "sleep", lambda s: None)
+        assert len(workday.jobs("visa", "wd5", "Visa", "Visa", "x")) == 30
+        assert calls == [0, 20]
+
+    def test_the_hard_stop_still_bounds_a_huge_board(self, monkeypatch):
+        """A board that never runs out still ends - the stop is on offset."""
+        monkeypatch.setattr(workday, "_post", self._pages(10_000))
+        monkeypatch.setattr(workday.time, "sleep", lambda s: None)
+        out = workday.jobs("big", "wd1", "Site", "Big", "x")
+        assert len(out) <= workday.MAX_OFFSET + workday.PAGE_LIMIT
