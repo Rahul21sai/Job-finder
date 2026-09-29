@@ -138,13 +138,44 @@ def api_referrals(job_id: int):
     }
 
 
+def _rate(part, whole) -> float | None:
+    """A percentage, or None when nothing was sent through that channel.
+
+    Derived here rather than in the browser for the same reason every other
+    number in this system is: 0 of 0 is not 0%, and the whole point of the
+    channel view is a 36x gap between two rates, so they are computed once,
+    next to the counts they come from.
+    """
+    part, whole = int(part or 0), int(whole or 0)
+    return None if not whole else round(part * 100 / whole, 1)
+
+
+# Escalating doubt: a sub-hour reply is a form-answer knockout, days means a
+# human read it, silence means queue filtering.
+_LATENCY_ORDER = ("knockout", "human", "silence")
+
+
 @app.get("/api/channels")
 def api_channels():
+    """Conversion per channel, plus what the response latency implies.
+
+    All three latency buckets are returned even at zero. A bucket that vanishes
+    reads as missing data, whereas "0 knockouts" is itself a finding - it says
+    the form answers are not what is ending these applications.
+    """
     with store.session() as conn:
-        return {
-            "funnel": [dict(r) for r in store.channel_funnel(conn)],
-            "latency": [dict(r) for r in store.response_latency_buckets(conn)],
-        }
+        funnel = [dict(r) for r in store.channel_funnel(conn)]
+        seen = {str(r["bucket"]): r["n"]
+                for r in store.response_latency_buckets(conn)}
+    for row in funnel:
+        row["reply_rate"] = _rate(row.get("responded"), row.get("sent"))
+        row["interview_rate"] = _rate(row.get("interviews"), row.get("sent"))
+    return {
+        "funnel": funnel,
+        "latency": [{"bucket": b, "n": int(seen.get(b, 0))}
+                    for b in _LATENCY_ORDER],
+        "sent": sum(int(r.get("sent") or 0) for r in funnel),
+    }
 
 
 @app.get("/api/digest")
@@ -168,18 +199,104 @@ def api_digest_send():
     return {"sent": notify.send(payload["text"], config)}
 
 
-@app.get("/api/jobs")
-def api_jobs(limit: int = 40, min_score: float = 55.0):
+# The gate's own bucket names, as SQL. 'ungated' is not a bucket the gate
+# writes - it is the absence of one, which is a different thing from rejected
+# and has to stay visibly different or unassessed rows look ruled out.
+_BUCKET_SQL = {
+    "eligible": "eligibility = 'eligible'",
+    "needs_eyeball": "eligibility = 'needs_eyeball'",
+    "rejected": "eligibility = 'rejected'",
+    "ungated": "eligibility IS NULL",
+}
+
+# Deliberately the same ordering as store.list_jobs: the filtered board and the
+# CLI's list must not disagree about which requisition is first.
+_JOBS_ORDER = " ORDER BY fit_score DESC NULLS LAST, last_seen DESC LIMIT ?"
+
+
+def _jobs_where(min_score: float, bucket: str, q: str) -> tuple[str, list]:
+    where, params = ["fit_score >= ?"], [min_score]
+    if bucket in _BUCKET_SQL:
+        where.append(_BUCKET_SQL[bucket])
+    if q:
+        where.append("(company LIKE ? OR title LIKE ? OR location LIKE ?)")
+        params += [f"%{q}%"] * 3
+    return " AND ".join(where), params
+
+
+def _ruled_out_on(reasons) -> str | None:
+    """Which check a requisition failed first, from the gate's own reason text.
+
+    The gate puts its rejections at the front of the reason list, so reasons[0]
+    of a rejected row *is* the first failing check. That ordering is the only
+    reliable signal available: a years note reads identically whether it passed
+    or failed ("requires 0y, has 0.0y"), so anything past the first entry
+    cannot be classified without re-running the gate - which is the one thing
+    this file must never do.
+    """
+    first = str((reasons or [""])[0]).lower()
+    if first.startswith("fixed-term"):
+        return "contract type"
+    if first.startswith("location") or first.startswith("remote but"):
+        return "location"
+    if "over the" in first and first.startswith("title proximity"):
+        return "level"
+    if first.startswith("requires ") or first.startswith("classifier band"):
+        return "years"
+    return None
+
+
+@app.get("/api/jobs/counts")
+def api_jobs_counts(min_score: float = 55.0, q: str = ""):
+    """How many rows sit in each bucket under the current text and fit filter.
+
+    The bucket selector carries these numbers rather than a separate chart,
+    because the census *is* the finding: 7,296 ruled out against 83 waiting and
+    0 eligible is the shape of the market at this level, and a filter you have
+    to try one option at a time to discover buries it.
+    """
+    clause, params = _jobs_where(min_score, "", q.strip())
     with store.session() as conn:
-        rows = store.list_jobs(conn, limit=limit, min_score=min_score)
-    return [
-        {"id": r["id"], "score": r["fit_score"], "company": r["company"],
-         "title": r["title"], "location": r["location"], "url": r["url"],
-         "source": (r["source"] or "").split(":")[0], "status": r["status"],
-         "reasons": json.loads(r["fit_reasons"]) if r["fit_reasons"] else [],
-         "has_description": bool((r["description"] or "").strip())}
-        for r in rows
-    ]
+        buckets = {
+            name: conn.execute(
+                f"SELECT COUNT(*) FROM jobs WHERE {clause} AND {sql}",
+                params).fetchone()[0]
+            for name, sql in _BUCKET_SQL.items()
+        }
+        total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    return {"buckets": buckets, "matched": sum(buckets.values()),
+            "total": total}
+
+
+@app.get("/api/jobs")
+def api_jobs(limit: int = 40, min_score: float = 55.0, bucket: str = "",
+             q: str = ""):
+    """The whole board, filtered, with the gate's verdict on every row.
+
+    Narrowing happens in SQL, not in Python: there are 7,379 rows, so filtering
+    a page after the LIMIT would hand back a page of the wrong requisitions.
+    """
+    clause, params = _jobs_where(min_score, bucket, q.strip())
+    with store.session() as conn:
+        rows = conn.execute("SELECT * FROM jobs WHERE " + clause + _JOBS_ORDER,
+                            [*params, limit]).fetchall()
+    out = []
+    for r in rows:
+        try:
+            gate_reasons = json.loads(r["eligibility_reasons"] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            gate_reasons = []
+        out.append(
+            {"id": r["id"], "score": r["fit_score"], "company": r["company"],
+             "title": r["title"], "location": r["location"], "url": r["url"],
+             "source": (r["source"] or "").split(":")[0], "status": r["status"],
+             "reasons": json.loads(r["fit_reasons"]) if r["fit_reasons"] else [],
+             "eligibility": r["eligibility"],
+             "ruled_out_on": (_ruled_out_on(gate_reasons)
+                              if r["eligibility"] == "rejected" else None),
+             "why": gate_reasons[0] if gate_reasons else "",
+             "has_description": bool((r["description"] or "").strip())})
+    return out
 
 
 @app.get("/api/applications")
@@ -191,6 +308,12 @@ def api_applications(limit: int = 60):
          "coverage": r["ats_coverage"], "pages": r["page_count"],
          "outcome": r["outcome"], "created": (r["created_at"] or "")[:10],
          "pdf": r["pdf_path"], "url": r["job_url"],
+         # channel and applied_at are what make the funnel readable; a row with
+         # no applied_at is a PDF on disk, not an application, and the pipeline
+         # has to say so rather than quietly counting it as sent.
+         "channel": r["channel"] or "",
+         "applied": (r["applied_at"] or "")[:10],
+         "response_kind": r["response_kind"] or "",
          "keywords": json.loads(r["keywords"]) if r["keywords"] else [],
          "guards": json.loads(r["guard_report"]) if r["guard_report"] else []}
         for r in rows
@@ -372,22 +495,33 @@ _PAGE = r"""<!doctype html>
     --rule:#C7D0D9;
     --rule-soft:#DDE3E9;
     --signal:#0F6E5C;       /* ELIGIBLE ONLY */
-    --pending:#8A6D2F;      /* waiting on an eyeball */
-    --stop:#A4243B;
+    /* #836728, not the #8A6D2F this started as: measured 4.30 against --field
+       and AA needs 4.5, and it carries the level gap at 18px/500 in the
+       gutter, which is not large text by any definition. Same correction the
+       --muted line above records, for the same reason. */
+    --pending:#836728;      /* waiting on an eyeball */
+    --stop:#A4243B;         /* a failed guard or a hard error. Nothing else. */
     --sans:'IBM Plex Sans','Segoe UI Variable Text','Segoe UI',system-ui,
            -apple-system,sans-serif;
     --mono:'IBM Plex Mono',ui-monospace,Consolas,'Cascadia Mono',monospace;
-    /* Aliases, so the tabs not rebuilt here inherit the new palette instead
-       of falling back to unstyled defaults. */
-    --bg:var(--field); --panel:var(--surface); --line:var(--rule);
-    --dim:var(--muted); --accent:var(--signal); --accent-ink:var(--signal);
-    --ok:var(--signal); --warn:var(--pending); --bad:var(--stop);
+    /* The --ok / --accent / --panel aliases that used to live here are gone.
+       They existed so the un-rebuilt tabs inherited the palette, and they were
+       the exact mechanism by which --signal leaked onto a set API key, a
+       passing guard, a fit score and a coverage bar - four places where green
+       stopped meaning "a job exists". With every tab rebuilt they have no
+       remaining use, and leaving them would re-open the leak. */
   }
   *{box-sizing:border-box}
   html{-webkit-text-size-adjust:100%}
   body{margin:0;background:var(--field);color:var(--ink);
        font:400 15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
-  .num,.gap,td.num,.meta{font-family:var(--mono);
+  /* --mono is for numerals. It is not on .meta as a whole any more: that put
+     the words "engine", "model", "via" and the model name itself in a
+     typewriter face, which is exactly the label-in-mono the design rules out.
+     Only the counts wear it. And td.num rather than .num, because a bare .num
+     also caught <th class="num"> and set every numeric column *heading* in the
+     typewriter face. */
+  .gap,td.num,.n,code{font-family:var(--mono);
        font-variant-numeric:tabular-nums}
 
   header{display:flex;justify-content:space-between;align-items:baseline;
@@ -486,25 +620,32 @@ _PAGE = r"""<!doctype html>
 
   table{width:100%;border-collapse:collapse;font-size:13.5px}
   th{text-align:left;color:var(--muted);font-weight:500;font-size:13px;
-     padding:8px 10px;border-bottom:1px solid var(--rule)}
-  td{padding:9px 10px;border-bottom:1px solid var(--rule-soft);
+     padding:8px 10px 8px 0;border-bottom:1px solid var(--rule);
+     white-space:nowrap}
+  td{padding:9px 10px 9px 0;border-bottom:1px solid var(--rule-soft);
      vertical-align:top}
   tr:hover td{background:var(--surface)}
-  td.num,th.num{text-align:right}
-  .empty{color:var(--muted);padding:20px 10px}
-  .s-hi{color:var(--signal);font-weight:500}
-  .s-lo{color:var(--muted)}
+  /* width:1% collapses a numeric column to its content so the text columns
+     absorb the slack, instead of six equal columns spreading a count half a
+     screen away from the header above it. */
+  td.num,th.num{text-align:right;padding-right:14px;width:1%;
+                white-space:nowrap}
+  .empty{color:var(--muted);padding:18px 0}
   label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   input,textarea,select{font:inherit;font-size:14px;width:100%;
-    padding:8px 10px;background:var(--surface);border:1px solid var(--rule);
+    padding:7px 9px;background:var(--surface);border:1px solid var(--rule);
     color:var(--ink);border-radius:2px}
-  input:focus,textarea:focus,select:focus{outline:2px solid var(--signal);
-    outline-offset:1px;border-color:var(--signal)}
+  /* Focus is the one place --signal is not the accent: a focus ring is chrome,
+     and spending pine on it would put green on the page every time a field is
+     clicked. --ink reads as strongly and means nothing about eligibility. */
+  input:focus,textarea:focus,select:focus{outline:2px solid var(--ink);
+    outline-offset:1px;border-color:var(--ink)}
+  textarea{min-height:190px;resize:vertical;line-height:1.5}
   .row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
   .row > *{flex:1 1 200px}
   h3{font-size:14px;font-weight:600;margin:26px 0 8px}
 
-  :focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+  :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
   @media (prefers-reduced-motion:reduce){
     *{transition:none !important;animation:none !important}}
   @media (max-width:620px){
@@ -522,32 +663,99 @@ _PAGE = r"""<!doctype html>
     .req .why,.refs{grid-column:1/-1}
   }
 
-  /* ── shared with the tabs not rebuilt here ──────────────────────────── */
-  .card{background:var(--surface);border:1px solid var(--rule-soft);
-        border-radius:3px;padding:16px;margin-bottom:14px}
-  .card h3{margin:0 0 10px;font-size:14px;font-weight:600;color:var(--ink);
-           letter-spacing:-.005em}
-  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  /* ── the other four tabs ─────────────────────────────────────────────
+     Same grammar as the gate: a heading, a one-line reason the block exists,
+     then rows separated by hairlines. No cards - a bordered box here would
+     read as a second hierarchy competing with the requisition rows on Today,
+     and none of this content is more important than those. */
+  .lede{margin:22px 0 0;font-size:14.5px;color:var(--muted);max-width:74ch}
+  .lede b{color:var(--ink);font-weight:500}
+  .block{margin-top:34px}
+  .block > h2{margin:0 0 2px;font-size:15px;font-weight:600;
+              letter-spacing:-.005em}
+  .block > .note{margin:0 0 12px;font-size:13.5px;color:var(--muted);
+                 max-width:74ch}
+  .block > .note b{color:var(--ink);font-weight:500}
+  /* A requested keyword that is not on the CV is the actionable half of the
+     market table, so absence is what gets the weight. Not ochre and not red:
+     those two mean "waiting on an eyeball" and "a guard failed". */
+  td.absent{color:var(--ink);font-weight:500}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:34px}
+  /* A paste box the full 1160px wide is not more usable, just longer lines. */
+  .form{max-width:720px}
   .muted{color:var(--muted);font-size:13px}
-  .pill{display:inline-block;padding:1px 8px;border-radius:2px;font-size:12px;
-        border:1px solid var(--rule);color:var(--muted)}
-  .pill.ok{color:var(--signal);border-color:var(--signal)}
-  .pill.bad{color:var(--stop);border-color:var(--stop)}
-  .score{font:500 13.5px var(--mono);font-variant-numeric:tabular-nums;
-         text-align:right}
-  .bar{height:3px;background:var(--rule-soft);overflow:hidden}
-  .bar i{display:block;height:100%;background:var(--signal)}
-  .kv{display:grid;grid-template-columns:140px 1fr;gap:6px 14px;font-size:13.5px}
-  .kv div:nth-child(odd){color:var(--muted)}
+  code{font-size:12.5px;background:var(--surface);padding:1px 5px;
+       overflow-wrap:anywhere}
+
+  /* An empty table is the normal state of most of this tool, so an empty state
+     has to teach what will appear and how to make it appear - never apologise
+     and never read as an error. */
+  .none{margin:0;padding:16px 0 2px;border-top:1px solid var(--rule-soft);
+        font-size:13.5px;color:var(--muted);max-width:74ch}
+  .none b{color:var(--ink);font-weight:500}
+  .none p{margin:0 0 8px} .none p:last-child{margin:0}
+
+  /* Dense tables scroll sideways rather than collapsing into pseudo-cards at
+     375px: a scrollbar is honest about there being more columns, where a
+     restacked row silently changes what you are comparing. */
+  .tw{overflow-x:auto;margin-top:2px}
+  .tw.wide table{min-width:640px}
+  /* A summary table stops at a readable measure. Stretched to 1160px its rate
+     columns end up a hand's width from the row they describe. */
+  .tw.tight{max-width:640px}
+  .filters{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;
+           margin-top:18px;padding-bottom:16px;
+           border-bottom:1px solid var(--rule-soft)}
+  .filters label{margin:0}
+  .f-q{flex:1 1 230px} .f-sel{flex:0 1 250px} .f-num{flex:0 0 92px}
+  .tally{margin:14px 0 0;font-size:13px;color:var(--muted)}
+  .tally b{font-family:var(--mono);font-variant-numeric:tabular-nums;
+           color:var(--ink);font-weight:500}
+
+  /* The verdict column. Pine only ever lands on the word "eligible". */
+  td.v{white-space:nowrap}
+  td.acts-cell{white-space:nowrap;text-align:right;padding-right:0}
+  td.acts-cell a.open{margin-right:8px}
+  td.v-eligible{color:var(--signal);font-weight:500}
+  td.v-eyeball{color:var(--pending)}
+  td.v-rejected,td.v-ungated{color:var(--muted)}
+
+  .kv{display:grid;grid-template-columns:8.5rem 1fr;gap:9px 16px;
+      font-size:13.5px;margin:0}
+  .kv dt{color:var(--muted)}
+  .kv dd{margin:0;overflow-wrap:anywhere}
   .log{font:12px/1.6 var(--mono);color:var(--muted);white-space:pre-wrap;
-       max-height:260px;overflow:auto;background:var(--field);
+       max-height:260px;overflow:auto;background:var(--surface);
        border:1px solid var(--rule-soft);padding:10px}
-  .s-mid{color:var(--pending)}
-  @media (max-width:820px){.split{grid-template-columns:1fr}}
-  /* guard verdicts on a tailor run */
-  .g-pass{color:var(--signal);border-color:var(--signal)}
-  .g-warn{color:var(--pending);border-color:var(--pending)}
-  .g-fail{color:var(--stop);border-color:var(--stop)}
+
+  /* Guard verdicts. Six run on every tailoring pass and the useful reading is
+     "which of these stopped me", so they are rows with the verdict word first,
+     not pills you have to hover to decode. A pass is deliberately quiet: it is
+     the expected case, it carries no colour, and it must not be pine. */
+  .verdicts{margin:0;border-bottom:1px solid var(--rule-soft)}
+  .guard{display:grid;grid-template-columns:5.2rem 1fr;gap:0 16px;
+         padding:9px 0 9px 12px;border-top:1px solid var(--rule-soft);
+         border-left:2px solid transparent}
+  .guard .mark{font-size:13px;color:var(--muted)}
+  .guard .gname{font-size:14px}
+  .guard ul{grid-column:2;margin:5px 0 1px;padding-left:16px;font-size:13px;
+            color:var(--muted)}
+  .guard li{margin:2px 0;overflow-wrap:anywhere}
+  .guard li b{color:var(--ink);font-weight:500}
+  .guard.warn{border-left-color:var(--pending)}
+  .guard.warn .mark{color:var(--pending)}
+  .guard.fail{border-left-color:var(--stop)}
+  .guard.fail .mark{color:var(--stop);font-weight:500}
+  .headline{margin:0 0 14px;font-size:17px;font-weight:400;line-height:1.35;
+            max-width:46ch;letter-spacing:-.01em}
+  .headline.bad{color:var(--stop)}
+  .ck{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;
+      color:var(--ink);flex:0 1 auto}
+  .ck input{width:auto;flex:0 0 auto}
+  .row button.act{flex:0 0 auto}
+  #pdfWrap iframe{width:100%;height:min(72vh,860px);border:1px solid var(--rule);
+                  display:block}
+  @media (max-width:820px){.split{grid-template-columns:1fr;gap:0}}
 </style></head><body>
 <header>
   <h1>Req Radar <span>&mdash; what you can actually get</span></h1>
@@ -577,79 +785,118 @@ _PAGE = r"""<!doctype html>
   </section>
 
   <section id="jobs">
-    <div class="row">
-      <button class="act" id="findBtn">Search boards</button>
-      <label class="muted">min fit
-        <input type="number" id="minScore" value="55" min="0" max="100"
-               style="width:64px">
-      </label>
+    <p class="lede">The whole board, <b>including everything the gate ruled
+      out</b>. Today shows only what survived; this is where you audit that
+      verdict, or find a company by name. Ordered by fit, highest first.</p>
+    <div class="filters">
+      <label class="f-sel" for="jBucket">Verdict
+        <select id="jBucket"></select></label>
+      <label class="f-q" for="jQ">Company, title or location
+        <input id="jQ" type="search" autocomplete="off"></label>
+      <label class="f-num" for="minScore">Minimum fit
+        <input type="number" id="minScore" value="0" min="0" max="100"></label>
+      <button class="act" id="findBtn">Search boards again</button>
       <span class="muted" id="findState"></span>
     </div>
-    <div class="card" id="findNotes" style="display:none">
-      <h3>Sources</h3><div class="log" id="findLog"></div>
+    <p class="tally" id="jTally">Reading the board&hellip;</p>
+    <div id="boardBox"></div>
+    <p class="tally" id="jMore"></p>
+    <div class="block" id="findNotes" style="display:none">
+      <h2>What each source returned</h2>
+      <p class="note">One board failing must not abort a sweep, so every
+        adapter reports for itself.</p>
+      <div class="log" id="findLog"></div>
     </div>
-    <table><thead><tr>
-      <th>Fit</th><th>Company</th><th>Title</th><th>Location</th>
-      <th>Source</th><th></th></tr></thead>
-      <tbody id="jobRows"><tr><td colspan="6" class="empty">
-        No jobs yet — run a search.</td></tr></tbody>
-    </table>
   </section>
 
   <section id="tailor">
-    <div class="split">
+    <p class="lede">Two API calls, then <b>six guards</b>. The master resume is
+      never edited: a tailored copy is written, checked and compiled, and if a
+      guard blocks it the source still lands on disk.</p>
+    <div class="block form">
+      <h2>The job description</h2>
+      <p class="note">Paste the responsibilities and requirements. Skipping the
+        about-us and benefits boilerplate costs you nothing and saves tokens.</p>
+      <div class="row">
+        <label for="tCompany">Company<input id="tCompany"></label>
+        <label for="tRole">Role<input id="tRole"></label>
+      </div>
+      <label for="tJd">Responsibilities and requirements</label>
+      <textarea id="tJd"></textarea>
+      <div class="row" style="margin-top:14px">
+        <button class="act primary" id="tailorBtn">Tailor the resume</button>
+        <label class="ck"><input type="checkbox" id="tSkip">
+          Write the .tex only, skip the compile</label>
+        <label class="ck"><input type="checkbox" id="tAllow">
+          Allow claims that are not on the master</label>
+        <span class="muted" id="tailorState" style="flex:1 1 100%"></span>
+      </div>
+    </div>
+    <div class="split" id="tailorOut" style="display:none">
       <div>
-        <div class="card">
-          <h3>Tailor against a pasted job description</h3>
-          <div class="row">
-            <input id="tCompany" placeholder="Company" style="flex:1;min-width:150px">
-            <input id="tRole" placeholder="Role" style="flex:1;min-width:150px">
-          </div>
-          <textarea id="tJd" placeholder="Paste the Responsibilities and Requirements sections. Skip About Us and benefits boilerplate — it only costs tokens."></textarea>
-          <div class="row" style="margin-top:10px">
-            <button class="act" id="tailorBtn">Tailor</button>
-            <label class="muted"><input type="checkbox" id="tSkip"> .tex only</label>
-            <label class="muted"><input type="checkbox" id="tAllow">
-              allow new claims</label>
-            <span class="muted" id="tailorState"></span>
-          </div>
-        </div>
-        <div class="card" id="tailorOut" style="display:none">
-          <h3>Result</h3><div id="tailorBody"></div>
-        </div>
+        <div class="block"><div id="tailorBody"></div></div>
       </div>
       <div>
-        <div class="card"><h3>Preview</h3>
-          <div id="pdfWrap"><div class="empty">
-            The compiled PDF appears here.</div></div>
+        <div class="block">
+          <h2>Compiled PDF</h2>
+          <p class="note">The file that would be attached, not a picture of
+            one.</p>
+          <div id="pdfWrap"></div>
         </div>
       </div>
     </div>
   </section>
 
   <section id="pipeline">
-    <table><thead><tr>
-      <th>Date</th><th>Company</th><th>Role</th><th>Coverage</th><th>Pg</th>
-      <th>Guards</th><th>Outcome</th><th></th></tr></thead>
-      <tbody id="appRows"><tr><td colspan="8" class="empty">
-        Nothing sent yet.</td></tr></tbody>
-    </table>
+    <p class="lede">What went out, how it got there, and what came back. The
+      channel column is the one worth reading: it is the difference between
+      <b>6.4%</b> and <b>0.18%</b>.</p>
+    <div class="block">
+      <h2>Which of your channels is working</h2>
+      <p class="note">Your own conversion, not a benchmark. For reference,
+        measured across 38 million applications: a warm referral converts at
+        6.4% application to offer, being sourced at 1.5%, and a cold apply or
+        LinkedIn Easy Apply at 0.18%. That is a 36-fold spread, which is why
+        this table is read weekly &mdash; a dead channel should be killed in
+        week two, not week eight.</p>
+      <div id="funnelBox"></div>
+    </div>
+    <div class="block">
+      <h2>What actually rejected you</h2>
+      <p class="note">How long the first reply took names the mechanism, which
+        is more use than knowing you were rejected. A diagnostic, not a score.</p>
+      <div id="latencyBox"></div>
+    </div>
+    <div class="block">
+      <h2>Every application, prepared or sent</h2>
+      <p class="note">A row with no sent date is a PDF on disk and nothing
+        more, so it stays out of the funnel above.</p>
+      <div id="appsBox"></div>
+    </div>
   </section>
 
   <section id="market">
-    <p class="muted">What the boards actually ask for, across every job
+    <p class="lede">What the boards actually ask for, counted across every job
       description tailored against. Only possible because discovery and
       tailoring share one store.</p>
     <div class="split">
-      <div class="card"><h3>Most requested</h3>
-        <table><thead><tr><th>JDs</th><th>Keyword</th><th>On CV</th></tr>
-          </thead><tbody id="kwRows"></tbody></table>
+      <div>
+        <div class="block">
+          <h2>Most requested</h2>
+          <p class="note" id="kwNote">Ordered by how many job descriptions
+            named the term.</p>
+          <div id="kwBox"></div>
+        </div>
       </div>
-      <div class="card"><h3>Mean coverage by outcome</h3>
-        <table><thead><tr><th>Outcome</th><th>N</th><th>Avg</th></tr></thead>
-          <tbody id="outRows"></tbody></table>
-        <p class="muted" style="margin-top:10px">With enough applications this
-          answers whether higher keyword coverage correlates with replies.</p>
+      <div>
+        <div class="block">
+          <h2>Mean coverage by outcome</h2>
+          <p class="note">Whether higher keyword coverage goes with a reply.
+            This stays underpowered until there are enough applications with
+            outcomes to compare, and it is reported as counts rather than a
+            correlation for exactly that reason.</p>
+          <div id="outBox"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -672,50 +919,141 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
     s.classList.toggle('on', s.id === b.dataset.tab));
 });
 
+const num = v => Number(v || 0).toLocaleString();
+
 async function status(){
   const s = await get('/api/status');
   $('#status').innerHTML =
     `<span>engine <b>${esc(s.engine || 'none')}</b></span>`
   + `<span>model <b>${esc(s.model)}</b> via <b>${esc(s.provider)}</b></span>`
-  + `<span>key <b style="color:${s.key_ok ? 'var(--ok)' : 'var(--bad)'}">`
-  + `${s.key_ok ? 'set' : 'missing'}</b></span>`
-  + `<span><b>${s.jobs}</b> jobs</span><span><b>${s.applications}</b> apps</span>`
-  + `<span><b>${s.boards}</b> boards</span>`;
+  // A set key is the expected state and gets no colour. A missing one stops
+  // the tool dead, which is what --stop is for.
+  + (s.key_ok ? '<span>key <b>set</b></span>'
+              : '<span>key <b style="color:var(--stop)">missing</b></span>')
+  + `<span><b class="n">${num(s.jobs)}</b> requisitions</span>`
+  + `<span><b class="n">${num(s.applications)}</b> applications</span>`
+  + `<span><b class="n">${num(s.boards)}</b> boards</span>`;
 }
 
-const scoreClass = v => v >= 75 ? 's-hi' : v >= 55 ? 's-mid' : 's-lo';
+// ── the board ───────────────────────────────────────────────────────────────
+// 7,379 rows, 98.9% of them ruled out. What makes that usable is the gate's
+// verdict on every row and a selector that states the census before you touch
+// it, so the shape of the market is visible without trying each filter.
+const BUCKETS = [['', 'Everything'], ['eligible', 'Eligible'],
+                 ['needs_eyeball', 'Waiting on an eyeball'],
+                 ['rejected', 'Ruled out'], ['ungated', 'Not gated yet']];
+let jShown = 60;
 
-async function jobs(){
-  const min = $('#minScore').value || 0;
-  const rows = await get(`/api/jobs?limit=60&min_score=${min}`);
-  $('#jobRows').innerHTML = rows.length ? rows.map(j => `
-    <tr title="${esc((j.reasons || []).join(' · '))}">
-      <td class="score ${scoreClass(j.score)}">${j.score ?? '–'}</td>
+// The verdict column earns its place only when the verdict varies. Filter to
+// one bucket and it repeats the same word sixty times, which is the selector's
+// job, so it drops out - except under "ruled out", where the interesting part
+// is *which* check failed and that does vary.
+function verdictHead(bucket){
+  if (bucket === 'rejected') return '<th>Failed on</th>';
+  return bucket ? '' : '<th>Verdict</th>';
+}
+
+function verdictCell(j, bucket){
+  if (bucket === 'rejected')
+    return `<td class="v v-rejected">${esc(j.ruled_out_on
+      || 'another check')}</td>`;
+  if (bucket) return '';
+  if (j.eligibility === 'eligible')
+    return '<td class="v v-eligible">eligible</td>';
+  if (j.eligibility === 'needs_eyeball')
+    return '<td class="v v-eyeball">waiting on an eyeball</td>';
+  if (j.eligibility === 'rejected')
+    return `<td class="v v-rejected">ruled out${j.ruled_out_on
+      ? ' on ' + esc(j.ruled_out_on) : ''}</td>`;
+  return '<td class="v v-ungated">not gated yet</td>';
+}
+
+async function board(){
+  const min = $('#minScore').value || 0, q = $('#jQ').value.trim();
+  const bucket = $('#jBucket').value;
+  const qs = `min_score=${encodeURIComponent(min)}&q=${encodeURIComponent(q)}`;
+  const [rows, c] = await Promise.all([
+    get(`/api/jobs?limit=${jShown}&bucket=${encodeURIComponent(bucket)}&${qs}`),
+    get(`/api/jobs/counts?${qs}`)]);
+
+  const matched = Object.assign({'': c.matched}, c.buckets);
+  $('#jBucket').innerHTML = BUCKETS.map(([value, label]) =>
+    `<option value="${value}"${value === bucket ? ' selected' : ''}>`
+    + `${label} (${num(matched[value])})</option>`).join('');
+
+  $('#boardBox').innerHTML = tw(
+    '<th class="num">Fit</th><th>Company</th><th>Title</th><th>Location</th>'
+    + verdictHead(bucket) + '<th>Source</th><th></th>',
+    rows.map(j => `<tr>
+      <td class="num">${j.score == null ? '&ndash;' : Math.round(j.score)}</td>
       <td>${esc(j.company)}</td>
-      <td>${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener">
-        ${esc(j.title)}</a>` : esc(j.title)}</td>
-      <td class="muted">${esc(j.location)}</td>
+      <td>${esc(j.title)}</td>
+      <td class="muted">${esc(j.location) || 'not stated'}</td>
+      ${verdictCell(j, bucket)}
       <td class="muted">${esc(j.source)}</td>
-      <td><button class="act" onclick="tailorJob(${j.id})">Tailor</button></td>
-    </tr>`).join('')
-    : '<tr><td colspan="6" class="empty">Nothing at that fit threshold.</td></tr>';
+      <td class="acts-cell">${j.url ? `<a class="open" href="${esc(j.url)}"
+        target="_blank" rel="noopener">Open</a> ` : ''}<button class="mini"
+        data-open="${j.id}">Tailor</button></td>
+    </tr>`).join(''), 'wide');
+
+  const total = matched[bucket];
+  $('#jTally').innerHTML = total
+    ? `Showing <b>${num(rows.length)}</b> of <b>${num(total)}</b> that match, `
+      + `from <b>${num(c.total)}</b> fetched in total.`
+    // "Nothing matches" is the wrong first phrase for zero eligible: that is
+    // the ordinary state of this market, not a filter that missed.
+    : (bucket === 'eligible'
+       ? `Nothing has cleared the gate, out of <b>${num(c.total)}</b> fetched `
+         + `in total.`
+       : `Nothing matches, out of <b>${num(c.total)}</b> fetched in total.`);
+  if (!total)
+    // Zero eligible is the ordinary morning, not a failure, and the tab has to
+    // say which of the two it is.
+    $('#jMore').innerHTML = '<span class="muted">' + (bucket === 'eligible'
+      ? 'Visa India had one requisition at this level out of 45 open '
+      + 'engineering roles. Zero here means the gate ran and found nothing '
+      + 'yet, not that it broke.'
+      : 'Lower the minimum fit, clear the text box, or widen the verdict to '
+      + 'everything.') + '</span>';
+  else if (rows.length < total)
+    $('#jMore').innerHTML = `<button class="mini" data-more="1">Show `
+      + `${num(Math.min(200, total - rows.length))} more</button>`;
+  else $('#jMore').innerHTML = '';
 }
 
-$('#minScore').onchange = jobs;
+$('#boardBox').onclick = e => {
+  const id = e.target.closest('[data-open]');
+  if (id) tailorJob(Number(id.dataset.open));
+};
+$('#jMore').onclick = e => {
+  if (e.target.closest('[data-more]')){ jShown += 200; board(); }
+};
+$('#jBucket').onchange = () => { jShown = 60; board(); };
+$('#minScore').onchange = () => { jShown = 60; board(); };
+let jTimer;
+$('#jQ').oninput = () => {
+  clearTimeout(jTimer);
+  jTimer = setTimeout(() => { jShown = 60; board(); }, 220);
+};
 
 $('#findBtn').onclick = async () => {
   $('#findBtn').disabled = true;
-  $('#findState').textContent = 'searching boards…';
+  $('#findState').textContent = 'Reaching every configured board…';
   await post('/api/find', {min_score: $('#minScore').value});
   poll('find', t => {
-    if (t.state === 'running') { $('#findState').textContent = 'searching…'; return; }
+    if (t.state === 'running') return;
     $('#findBtn').disabled = false;
-    if (t.state === 'error') { $('#findState').textContent = 'error: ' + t.error; return; }
-    $('#findState').textContent =
-      `${t.found} fetched · ${t.unique} unique · ${t.new} new`;
+    if (t.state === 'error'){
+      $('#findState').innerHTML =
+        `<span style="color:var(--stop)">${esc(t.error)}</span>`;
+      return;
+    }
+    $('#findState').innerHTML = `<b class="n">${num(t.new)}</b> new, from `
+      + `<b class="n">${num(t.unique)}</b> unique in `
+      + `<b class="n">${num(t.found)}</b> fetched.`;
     $('#findNotes').style.display = 'block';
     $('#findLog').textContent = (t.notes || []).join('\n');
-    jobs(); status();
+    board(); status();
   });
 };
 
@@ -737,12 +1075,57 @@ $('#tailorBtn').onclick = () => runTailor({
   company: $('#tCompany').value, role: $('#tRole').value,
   jd_text: $('#tJd').value});
 
+// The fabrication guard reports "new term not in master: Kubernetes". The term
+// after the colon is the only part you can act on, so that is the part set in
+// ink; the rest of the sentence stays muted.
+const flagged = p => {
+  const s = esc(p), at = s.lastIndexOf(': ');
+  return at < 0 ? s : s.slice(0, at + 2) + '<b>' + s.slice(at + 2) + '</b>';
+};
+
+// One row per guard, verdict word first. Six run on every pass and the reading
+// you want is "which of these stopped me", which a row of pills cannot give
+// you without hovering each one. A pass carries no colour: it is the expected
+// case, and it must never be pine - pine means a requisition exists.
+function guardRows(list){
+  return '<div class="verdicts">' + (list || []).map(g => {
+    const state = g.passed ? '' : (g.blocking ? 'fail' : 'warn');
+    const mark = g.passed ? 'passed' : (g.blocking ? 'blocked' : 'warned');
+    const detail = (g.problems || []).concat(g.notes || []);
+    return `<div class="guard ${state}">
+      <div class="mark">${mark}</div>
+      <div class="gname">${esc(g.name)}</div>
+      ${detail.length ? '<ul>' + detail.map(p =>
+        `<li>${flagged(p)}</li>`).join('') + '</ul>' : ''}
+    </div>`;
+  }).join('') + '</div>';
+}
+
+function tailorHeadline(t){
+  const guards = t.guards || [];
+  const blocked = guards.filter(g => !g.passed && g.blocking);
+  const warned = guards.filter(g => !g.passed && !g.blocking);
+  if (t.state === 'error')
+    return '<p class="headline bad">That run stopped before the guards.</p>';
+  if (blocked.length)
+    return `<p class="headline bad">Blocked by the `
+      + `${blocked.map(g => esc(g.name)).join(' and ')} guard`
+      + `${blocked.length > 1 ? 's' : ''}.</p>`;
+  if (warned.length)
+    return `<p class="headline">Written, with `
+      + `${warned.length === 1 ? 'one warning' : warned.length + ' warnings'} `
+      + `worth reading before you send it.</p>`;
+  return `<p class="headline">Written, and all `
+    + `${guards.length} guards passed.</p>`;
+}
+
 async function runTailor(extra){
   const body = Object.assign({
     skip_compile: $('#tSkip').checked, allow_new_claims: $('#tAllow').checked
   }, extra);
   $('#tailorBtn').disabled = true;
-  $('#tailorState').textContent = 'two API calls, guards, compile…';
+  $('#tailorState').textContent =
+    'Two API calls, then six guards, then the compile…';
   $('#tailorOut').style.display = 'none';
   const r = await post('/api/tailor', body);
   if (r.error) {
@@ -753,90 +1136,197 @@ async function runTailor(extra){
     if (t.state === 'running') return;
     $('#tailorBtn').disabled = false;
     $('#tailorState').textContent = '';
-    $('#tailorOut').style.display = 'block';
+    $('#tailorOut').style.display = 'grid';
+
     if (t.state === 'blocked' || t.state === 'error') {
-      const flagged = (t.guards || []).filter(g => !g.passed).map(g =>
-        `<div class="pill ${g.blocking ? 'g-fail' : 'g-warn'}">${esc(g.name)}</div>`
-        + `<ul class="muted" style="margin:4px 0 10px 18px">`
-        + (g.problems || []).map(p => `<li>${esc(p)}</li>`).join('')
-        + `</ul>`).join('');
-      $('#tailorBody').innerHTML =
-        `<div class="pill g-fail">${esc(t.state)}</div>${flagged}`
-        + `<div class="log">${esc(t.error)}</div>`
-        + (t.tex ? `<p class="muted">The tailored source is kept at `
-                   + `${esc(t.tex)} — nothing is lost.</p>` : '')
-        + `<p class="muted">If every flagged claim is one you can defend, tick `
-        + `"allow new claims" and run again.</p>`;
+      $('#pdfWrap').innerHTML = '<p class="none">The run stopped before the '
+        + 'compile, so there is no PDF from it.</p>';
+      $('#tailorBody').innerHTML = tailorHeadline(t)
+        + (t.guards && t.guards.length ? guardRows(t.guards) : '')
+        + `<div class="none">`
+        + `<p>${esc(t.error)}</p>`
+        + (t.tex ? `<p>The tailored source is on disk at <code>${esc(t.tex)}`
+                   + `</code>, so nothing is lost.</p>` : '')
+        + `<p>If every flagged claim is one you could defend in an interview, `
+        + `tick <b>allow claims that are not on the master</b> and run it `
+        + `again. If not, the guard is right.</p></div>`;
       return;
     }
-    const guards = (t.guards || []).map(g => {
-      const cls = g.passed ? 'g-pass' : (g.blocking ? 'g-fail' : 'g-warn');
-      const mark = g.passed ? 'pass' : (g.blocking ? 'fail' : 'warn');
-      return `<span class="pill ${cls}" title="${esc(
-        (g.problems || []).concat(g.notes || []).join(' · '))}">`
-        + `${esc(g.name)} ${mark}</span>`;
-    }).join('');
-    const cov = t.coverage ?? 0;
-    $('#tailorBody').innerHTML = `<div class="kv">
-      <div>Subject</div><div>${esc(t.subject)}</div>
-      <div>ATS coverage</div><div><span class="bar"><i style="width:${cov}%">
-        </i></span>${cov}%${(t.missing || []).length
-          ? ` <span class="muted">missing: ${esc(t.missing.join(', '))}</span>`
-          : ''}</div>
-      <div>Pages</div><div>${t.pages ?? '–'}</div>
-      <div>Guards</div><div>${guards}</div>
-      <div>Keywords</div><div class="muted">${esc((t.keywords||[]).join(', '))}</div>
-      <div>Changes</div><div class="muted">${esc(t.changes)}</div>
-      <div>Files</div><div class="muted">${esc(t.tex)}</div></div>`;
-    if (t.pdf && t.application_id) {
-      $('#pdfWrap').innerHTML =
-        `<iframe src="/api/pdf/${t.application_id}#view=FitH"></iframe>`;
-    }
-    apps(); status();
+
+    const missing = t.missing || [];
+    $('#tailorBody').innerHTML = tailorHeadline(t) + `<dl class="kv">
+      <dt>Subject</dt><dd>${esc(t.subject)}</dd>
+      <dt>Keyword coverage</dt><dd><span class="n">${t.coverage ?? 0}%</span>`
+      + (missing.length
+         ? ` <span class="muted">of the terms the job description asked for. `
+           + `Not present: ${esc(missing.join(', '))}.</span>`
+         : ` <span class="muted">of the terms the job description asked `
+           + `for.</span>`)
+      + `</dd>
+      <dt>Pages</dt><dd class="n">${t.pages ?? '–'}</dd>
+      <dt>Keywords used</dt><dd class="muted">${esc(
+        (t.keywords || []).join(', '))}</dd>
+      <dt>What changed</dt><dd class="muted">${esc(t.changes)}</dd>
+      <dt>Written to</dt><dd class="muted"><code>${esc(t.tex)}</code></dd>
+      </dl>` + guardRows(t.guards);
+
+    $('#pdfWrap').innerHTML = (t.pdf && t.application_id)
+      ? `<iframe src="/api/pdf/${t.application_id}#view=FitH"
+                 title="The compiled resume"></iframe>`
+      : '<p class="none">The .tex was written without compiling, so there is '
+        + 'no PDF. Untick <b>write the .tex only</b> to get one.</p>';
+    pipeline(); status();
   });
 }
 
 const OUTCOMES = ['prepared','applied','screen','interview','offer','rejected',
                   'ghosted','withdrawn'];
 
-async function apps(){
+// ── the pipeline ────────────────────────────────────────────────────────────
+// Channel is the most decision-relevant number the tool holds and it had no UI
+// at all. Spelled out rather than left as the stored slug, because "referral"
+// against "cold_apply" is a 36x difference and a slug does not say so.
+const CHANNEL_NAMES = {
+  referral: 'Warm referral', recruiter_inbound: 'A recruiter found you',
+  hiring_manager_email: 'Emailed the hiring manager',
+  careers_page: 'Company careers page', cold_apply: 'Cold apply',
+  job_board: 'Job board', internal: 'Internal move',
+  contest: 'Contest or hackathon', unknown: 'Channel not recorded'};
+const CHANNEL_SLUGS = 'referral, recruiter_inbound, hiring_manager_email, '
+  + 'careers_page, cold_apply, job_board, internal, contest';
+
+// Labelled so nobody needs a legend: the bucket name and what it implies sit in
+// the same row. Under an hour is a form-answer knockout, days is a human, and
+// silence is the queue.
+const LATENCY_ROWS = [
+  ['knockout', 'Under an hour',
+   'An ATS form answer ruled you out. A field value, not the resume.'],
+  ['human', 'An hour to several days', 'A person read it.'],
+  ['silence', 'No reply at all', 'Filtered in the queue, unread.']];
+
+const pct = v => v == null ? '&ndash;' : v.toFixed(1) + '%';
+const tw = (head, body, cls = 'tight') =>
+  `<div class="tw ${cls}"><table><thead><tr>${head}`
+  + `</tr></thead><tbody>${body}</tbody></table></div>`;
+
+async function channels(){
+  const d = await get('/api/channels');
+
+  $('#funnelBox').innerHTML = d.funnel.length
+    ? tw('<th>Channel</th><th class="num">Sent</th><th class="num">Replied</th>'
+       + '<th class="num">Reply rate</th><th class="num">Interviews</th>'
+       + '<th class="num">Interview rate</th>',
+      d.funnel.map(r => `<tr>
+        <td>${esc(CHANNEL_NAMES[r.channel] || r.channel)}</td>
+        <td class="num">${num(r.sent)}</td>
+        <td class="num">${num(r.responded)}</td>
+        <td class="num">${pct(r.reply_rate)}</td>
+        <td class="num">${num(r.interviews)}</td>
+        <td class="num">${pct(r.interview_rate)}</td></tr>`).join(''))
+    : `<div class="none">
+        <p>Nothing has been sent yet, so there is no funnel to read. Once one
+        application is marked as sent, this becomes one row per channel: how
+        many went out, how many drew a reply, how many reached an interview,
+        and both rates.</p>
+        <p>Mark one as sent with
+        <code>jf apply &lt;id&gt; --mark-applied --channel referral</code>.
+        The channels it accepts are
+        <b>${CHANNEL_SLUGS}</b>.</p></div>`;
+
+  $('#latencyBox').innerHTML = d.sent
+    // All three buckets, including the zeros: no knockouts at all is itself a
+    // finding, and a row that disappears reads as missing data.
+    ? tw('<th>Time to first reply</th><th class="num">Applications</th>'
+       + '<th>What that tells you</th>',
+      LATENCY_ROWS.map(([key, label, meaning]) => {
+        const row = d.latency.find(x => x.bucket === key) || {n: 0};
+        return `<tr><td>${label}</td><td class="num">${num(row.n)}</td>
+          <td class="muted">${meaning}</td></tr>`;
+      }).join(''))
+    : `<div class="none">
+        <p>Nothing sent, so there is nothing to time. Time to first reply names
+        the mechanism that rejected you: under an hour is an ATS form answer,
+        days means a person read it, and silence is the queue. That turns
+        &ldquo;I am being ghosted&rdquo; into &ldquo;this channel knocks me out
+        on a form field&rdquo;.</p>
+        <p>Record a reply with <code>jf respond &lt;app-id&gt; human</code>, or
+        <code>knockout</code>, or <code>silence</code>. The bucket is derived
+        from the timestamps rather than from the word you typed, so the two can
+        be checked against each other.</p></div>`;
+}
+
+async function pipeline(){
   const rows = await get('/api/applications');
-  $('#appRows').innerHTML = rows.length ? rows.map(a => {
-    const guards = (a.guards || []).map(g =>
-      `<span class="pill ${g.passed ? 'g-pass'
-        : (g.blocking ? 'g-fail' : 'g-warn')}">${esc(g.name)}</span>`).join('');
-    const opts = OUTCOMES.map(o =>
-      `<option ${o === a.outcome ? 'selected' : ''}>${o}</option>`).join('');
-    return `<tr>
-      <td class="muted">${esc(a.created)}</td>
-      <td>${esc(a.company)}</td>
-      <td>${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">
-        ${esc(a.role)}</a>` : esc(a.role)}</td>
-      <td class="num">${a.coverage != null ? a.coverage + '%' : '–'}</td>
-      <td class="num">${a.pages ?? '–'}</td>
-      <td>${guards}</td>
-      <td><select onchange="setOutcome(${a.id}, this.value)">${opts}</select></td>
-      <td>${a.pdf ? `<a href="/api/pdf/${a.id}" target="_blank">PDF</a>` : ''}</td>
-    </tr>`;
-  }).join('') : '<tr><td colspan="8" class="empty">Nothing sent yet.</td></tr>';
+  // The guard column that used to live here is gone. Six grey markers on every
+  // row said nothing you could act on months after the fact; guard verdicts
+  // matter at the moment of tailoring, which is where they now are.
+  $('#appsBox').innerHTML = rows.length
+    ? tw('<th>Sent</th><th>Company</th><th>Role</th><th>Channel</th>'
+       + '<th class="num">Coverage</th><th>Outcome</th><th></th>',
+      rows.map(a => `<tr>
+        <td class="${a.applied ? 'n' : 'muted'}">${a.applied
+          ? esc(a.applied) : 'not sent'}</td>
+        <td>${esc(a.company)}</td>
+        <td>${a.url ? `<a class="open" href="${esc(a.url)}" target="_blank"
+          rel="noopener">${esc(a.role)}</a>` : esc(a.role)}</td>
+        <td class="muted">${a.channel
+          ? esc(CHANNEL_NAMES[a.channel] || a.channel) : 'not recorded'}</td>
+        <td class="num">${a.coverage != null ? a.coverage + '%' : '&ndash;'}</td>
+        <td><select aria-label="Outcome for ${esc(a.company)}"
+          onchange="setOutcome(${a.id}, this.value)">${OUTCOMES.map(o =>
+            `<option${o === a.outcome ? ' selected' : ''}>${o}</option>`)
+            .join('')}</select></td>
+        <td>${a.pdf ? `<a class="open" href="/api/pdf/${a.id}"
+          target="_blank">PDF</a>` : ''}</td></tr>`).join(''), 'wide')
+    : `<div class="none">
+        <p>Nothing prepared yet. <code>jf apply &lt;job-id&gt;</code> writes a
+        tailored PDF and records it here; add
+        <code>--mark-applied --channel &lt;name&gt;</code> when you actually
+        submit it. Tailoring from this page records a prepared row too.</p>
+        </div>`;
+  channels();
 }
 
 async function setOutcome(id, outcome){
   await post('/api/outcome', {application_id: id, outcome});
-  market();
+  channels(); market();
 }
 
+// ── the market ──────────────────────────────────────────────────────────────
+// Missing is the column worth reading, so absence is what carries the weight.
+// Never a match percentage: no third party can compute one, so the tool reports
+// the terms and stops there.
 async function market(){
   const m = await get('/api/keywords');
-  $('#kwRows').innerHTML = m.keywords.map(k =>
-    `<tr><td class="num">${k.count}</td><td>${esc(k.keyword)}</td>
-     <td class="${k.on_cv ? 's-hi' : 's-lo'}">${k.on_cv ? 'yes' : '–'}</td>
-     </tr>`).join('')
-    || '<tr><td colspan="3" class="empty">Tailor something first.</td></tr>';
-  $('#outRows').innerHTML = m.coverage_by_outcome.map(o =>
-    `<tr><td>${esc(o.outcome)}</td><td class="num">${o.n}</td>
-     <td class="num">${o.avg_cov ?? '–'}%</td></tr>`).join('')
-    || '<tr><td colspan="3" class="empty">No data yet.</td></tr>';
+  const absent = m.keywords.filter(k => !k.on_cv).length;
+  if (m.keywords.length)
+    $('#kwNote').innerHTML = `Ordered by how many job descriptions named the `
+      + `term. <b class="n">${absent}</b> of the <b class="n">`
+      + `${m.keywords.length}</b> most-requested are not on the CV, which is `
+      + `the part worth acting on.`;
+
+  $('#kwBox').innerHTML = m.keywords.length
+    ? tw('<th class="num">Job descriptions</th><th>Keyword</th>'
+       + '<th>On the CV</th>',
+      m.keywords.map(k => `<tr><td class="num">${num(k.count)}</td>
+        <td>${esc(k.keyword)}</td>
+        <td class="${k.on_cv ? 'muted' : 'absent'}">${k.on_cv
+          ? 'yes' : 'missing'}</td></tr>`).join(''))
+    : `<div class="none"><p>Nothing tailored yet. Every run records the
+        keywords it pulled out of that job description, and this counts them
+        across all of them, so the list gets more useful the longer it runs.
+        Tailor one job and it starts filling in.</p></div>`;
+
+  $('#outBox').innerHTML = m.coverage_by_outcome.length
+    ? tw('<th>Outcome</th><th class="num">Applications</th>'
+       + '<th class="num">Mean coverage</th>',
+      m.coverage_by_outcome.map(o => `<tr><td>${esc(o.outcome)}</td>
+        <td class="num">${num(o.n)}</td>
+        <td class="num">${o.avg_cov == null ? '&ndash;' : o.avg_cov + '%'}</td>
+        </tr>`).join(''))
+    : `<div class="none"><p>No coverage recorded against an outcome yet. This
+        needs applications with outcomes on them, which is the slowest data in
+        the tool to accumulate and the last thing to become readable.</p></div>`;
 }
 
 
@@ -969,11 +1459,11 @@ $('#bScan').onclick = async () => {
     if (t.state === 'done' || t.state === 'error'){
       clearInterval(poll);
       b.disabled = false; b.textContent = 'Scan for new postings';
-      gate(); jobs();
+      gate(); board();
     }
   }, 1500);
 };
 
-status(); gate(); jobs(); apps(); market();
+status(); gate(); board(); pipeline(); market();
 </script></body></html>
 """

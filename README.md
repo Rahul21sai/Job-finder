@@ -15,7 +15,23 @@ python jf.py apply 42
 
 ## Status
 
-**627 tests, all passing**, no network and no API spend.
+<!-- PLACEHOLDER: replace OWNER/REPO in the two badge URLs below with the real
+     GitHub path (e.g. Rahul21sai/job-finder) once this repo has a remote. It
+     has never been pushed, so until then the tests badge renders "repo not
+     found" — that is a missing remote, not a failing build. -->
+[![tests](https://github.com/OWNER/REPO/actions/workflows/tests.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/tests.yml)
+[![python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/downloads/)
+
+**693 tests, all passing**, no network and no API spend.
+
+CI runs the full suite on every push and pull request
+([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) with **no
+secrets** — the suite needs none, because `tests/conftest.py` blocks the network
+outright. `windows-latest` is the gating runner, since that is the platform the
+project is developed on and the only one the suite is known to pass on;
+`ubuntu-latest` runs alongside it as a non-blocking probe. Setup gotchas and the
+two architectural rules a change must respect are in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 | Area | State |
 |---|---|
@@ -349,8 +365,10 @@ so they are reachable by explicit slug but never by discovery. Ashby answers
 `200 []` both for an unknown token and when rate-limiting. Apple silently returns
 zero results if the `format` key is missing from the POST body.
 
-**Known gap: Goldman Sachs.** `higher.gs.com` is Next.js + Apollo GraphQL and
-every candidate endpoint 404s. Use `jf tailor --jd <file>` for those.
+**Goldman Sachs is reached too**, via its own Oracle tenant. `higher.gs.com` is
+a branded front end whose `robots.txt` allows exactly one prefix, `/roles/` — and
+that page server-renders the Oracle apply URL, which names the tenant. The
+permitted page volunteered the endpoint; see `jobfinder/discover/goldman.py`.
 
 **LinkedIn, Naukri, Instahyre and Uber are refused**, each with its reason
 recorded in `REFUSED_SOURCES` in `jobfinder/discover/__init__.py` so a gap never
@@ -367,7 +385,7 @@ not do" above for the evidence, not just the policy.
 .venv/Scripts/python.exe -m pytest tests/ -q
 ```
 
-627 tests, ~20 seconds, no network and no API spend.
+693 tests, ~35 seconds, no network and no API spend.
 
 | File | Covers |
 |---|---|
