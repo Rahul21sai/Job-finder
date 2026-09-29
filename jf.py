@@ -3,6 +3,7 @@
 
   jf doctor                        check the environment
   jf find                          search configured sources, score, gate, store
+  jf regate                        re-gate stored jobs after a rule change
   jf daily [--send]                the whole morning, unattended: scan+gate+push
   jf eligible                      requisitions you actually qualify for
   jf digest [--send]               the daily brief, optionally to Telegram
@@ -66,15 +67,34 @@ def _build_classifier():
     if not ok:
         return None, message
 
-    def classify(block: str) -> str:
-        return llm.call_llm(
-            "You are a precise classifier. Reply with one token and nothing else.",
-            eligibility.CLASSIFY_PROMPT.format(block=block),
-            max_tokens=config.CLASSIFY_MAX_TOKENS,
-            model=config.CLASSIFY_MODEL or None,
-            retries=1,
-        )
+    # Circuit breaker. check_key only proves a key is *present*; a present key
+    # the gateway does not recognise fails every single call. Without this, one
+    # sweep made one failing request per candidate - 181 consecutive 401s
+    # against a work gateway - to learn what the first one already said. After
+    # the first credential failure the classifier stops calling and raises at
+    # once; eligibility.assess turns that into UNKNOWN, so every row still lands
+    # correctly in needs_eyeball.
+    tripped: dict[str, str] = {}
 
+    def classify(block: str) -> str:
+        if tripped:
+            raise llm.LLMError(tripped["why"])
+        try:
+            return llm.call_llm(
+                "You are a precise classifier. Reply with one token and nothing "
+                "else.",
+                eligibility.CLASSIFY_PROMPT.format(block=block),
+                max_tokens=config.CLASSIFY_MAX_TOKENS,
+                model=config.CLASSIFY_MODEL or None,
+                retries=1,
+            )
+        except llm.LLMError as exc:
+            if llm.looks_like_auth_error(str(exc)):
+                tripped["why"] = (f"classifier disabled for this run after a "
+                                  f"credential failure: {exc}")
+            raise
+
+    classify.tripped = tripped            # visible to callers and tests
     model = config.CLASSIFY_MODEL or "provider default"
     return classify, f"classifier ready ({model})"
 
@@ -476,6 +496,100 @@ def _sweep(profile, *, classify=True, fetch_jds=True, verbose=True) -> Sweep:
               f"{len(buckets['rejected'])} rejected\n")
 
     return Sweep(deduped, notes, new_count, buckets)
+
+
+def cmd_regate(args) -> int:
+    """Re-score and re-gate every stored requisition. No sweep; offline by default.
+
+    Stored verdicts do not follow a rule change on their own. This project
+    changed the rules four times in one week - the QA-steering fix, the
+    duration-span fix, the dict-vs-getattr config fix, the "or equivalent" fix -
+    and each time the database kept showing the old verdicts until a hand-
+    written script re-ran the gate. A nine-minute network sweep is the wrong
+    tool for re-reading data already on disk.
+
+    Honours the same rule the sweep does: a verdict whose bucket did not move is
+    NOT re-stamped, because newly_eligible reads that stamp to decide what is
+    news, and re-stamping would re-alert every eligible row next morning. Its
+    reasons are still refreshed, since a right verdict with a wrong explanation
+    is still a wrong thing shown to a person.
+    """
+    profile = load_profile(args.resume, args.author)
+    with store.session() as conn:
+        rows = conn.execute(
+            "SELECT id, source, company, title, location, url, description, "
+            "posted_at, eligibility, assessed_at FROM jobs").fetchall()
+    if not rows:
+        print("\n  nothing stored yet - run `jf find` first.\n")
+        return 0
+
+    before = {b: 0 for b in (*eligibility.BUCKETS, None)}
+    postings, by_obj = [], {}
+    for row in rows:
+        before[row["eligibility"]] = before.get(row["eligibility"], 0) + 1
+        posting = discover_base.JobPosting(
+            source=row["source"], company=row["company"], title=row["title"],
+            location=row["location"] or "", url=row["url"] or "",
+            description=row["description"] or "",
+            posted_at=row["posted_at"] or "")
+        posting.fit_score, posting.fit_reasons = scoring.fit_score(
+            posting, profile)
+        postings.append(posting)
+        by_obj[id(posting)] = row
+
+    classifier = None
+    if args.classify:
+        classifier, note = _build_classifier()
+        print(f"  classifier: {note}")
+    print(f"\n> Re-gating {len(rows):,} stored requisitions "
+          f"({'with' if classifier else 'without'} the classifier, "
+          f"{'fetching' if args.fetch_jds else 'not fetching'} missing JDs)")
+    buckets = _gate(postings, profile, classify=classifier,
+                    fetch_jds=args.fetch_jds, verbose=True)
+
+    moved = []
+    with store.session() as conn:
+        for bucket, entries in buckets.items():
+            for posting, verdict in entries:
+                row = by_obj[id(posting)]
+                store.set_fit_score(conn, row["id"], posting.fit_score,
+                                    posting.fit_reasons)
+                if (posting.description or "").strip() and not (
+                        row["description"] or "").strip():
+                    store.upsert_job(conn, posting)   # keep a fetched JD
+                if row["eligibility"] == bucket and row["assessed_at"]:
+                    store.refresh_reasons(conn, row["id"], verdict.reasons)
+                else:
+                    store.set_eligibility(conn, row["id"], bucket,
+                                          verdict.reasons)
+                    moved.append((row["eligibility"], bucket, posting))
+
+    print()
+    for bucket in eligibility.BUCKETS:
+        after = len(buckets[bucket])
+        delta = after - before.get(bucket, 0)
+        sign = f"{delta:+d}" if delta else "no change"
+        print(f"  {bucket:<14} {before.get(bucket, 0):>6,} -> {after:>6,}   "
+              f"({sign})")
+    if before.get(None):
+        print(f"  {'(ungated)':<14} {before[None]:>6,} -> {0:>6,}")
+
+    for label, test in (("Now eligible", lambda a, b: b == "eligible"),
+                        ("No longer eligible",
+                         lambda a, b: a == "eligible" and b != "eligible")):
+        hits = [(a, b, p) for a, b, p in moved if test(a, b)]
+        if hits:
+            print(f"\n  {label}: {len(hits)}")
+            for old, new, posting in sorted(
+                    hits, key=lambda h: -(h[2].fit_score or 0))[:args.limit]:
+                print(f"    {posting.fit_score or 0:>4.0f}  "
+                      f"{posting.company[:18]:<18} {posting.title[:46]:<46} "
+                      f"{old or 'ungated'} -> {new}")
+    tripped = getattr(classifier, "tripped", None)
+    if tripped:
+        print(f"\n  NOTE: {tripped['why'][:160]}")
+    print()
+    return 0
 
 
 def cmd_find(args) -> int:
@@ -1147,6 +1261,19 @@ def build_parser() -> argparse.ArgumentParser:
                       help="do not fetch descriptions for gate candidates "
                            "(faster, but almost nothing can reach 'eligible')")
     find.set_defaults(func=cmd_find)
+
+    regate = subparsers.add_parser(
+        "regate", help="re-score and re-gate stored jobs after a rule change")
+    add_common(regate)
+    regate.add_argument("--classify", action="store_true",
+                        help="also ask the LLM classifier about rows with no "
+                             "stated years (spends tokens)")
+    regate.add_argument("--fetch-jds", action="store_true",
+                        help="fetch missing job descriptions for candidates "
+                             "(network; off by default)")
+    regate.add_argument("--limit", type=int, default=15,
+                        help="how many moved rows to list per direction")
+    regate.set_defaults(func=cmd_regate)
 
     daily = subparsers.add_parser(
         "daily", help="scan, gate, persist and push the brief — unattended")

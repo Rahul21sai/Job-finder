@@ -349,3 +349,161 @@ class TestTheRealConfigShape:
         assert setting({}, "allow_ftc", False) is False
         assert setting(object(), "allow_ftc", False) is False
         assert setting({"max_level_gap": None}, "max_level_gap", 1.0) == 1.0
+
+
+class TestOrEquivalentIsNotAnAlternative:
+    """Amazon lists the degree and the experience as separate, both-mandatory
+    bullets. _normalise erases the bullet boundary, and the old pattern let the
+    "or" in "or equivalent" pair with the next bullet's year count - so every
+    Amazon SDE-II demanding 3-5 years landed at the top of the eligible list,
+    five of the top eight rows. These are the real shapes from the live payload.
+    """
+
+    @pytest.mark.parametrize("block,expected", [
+        ("- Bachelor's degree in computer science or equivalent\n"
+         "- 5+ years of non-internship professional software development "
+         "experience", (5.0, False)),
+        ("- 3+ years of non-internship professional software development "
+         "experience\n- Bachelor's degree or equivalent", (3.0, False)),
+        # The residual risk the Task 4 agent flagged, on one line.
+        ("Bachelor's degree in CS or equivalent, and 3+ years of experience",
+         (3.0, False)),
+        # A year count between the degree and the "or" is a different clause.
+        ("Bachelor's degree\n- 5+ years of Java or 3 years of Kotlin",
+         (5.0, False)),
+        ("Master's degree or Bachelor's degree with 3+ years", (3.0, False)),
+    ])
+    def test_separate_requirements_are_not_a_substitution(self, block,
+                                                          expected):
+        assert extract_min_years(block) == expected
+
+    @pytest.mark.parametrize("block", [
+        "Basic Qualifications: Bachelor's degree, OR 3+ years of relevant work "
+        "experience",
+        "Bachelors degree or 2+ years of experience",
+        "Bachelor's degree, OR at least 3 years of relevant work experience",
+        "Bachelor's degree or 3-5 years of experience",
+        "Bachelor's degree or equivalent practical experience, or 3+ years",
+    ])
+    def test_a_real_alternative_still_substitutes(self, block):
+        assert extract_min_years(block)[1] is True
+
+    def test_an_amazon_sde_ii_is_rejected_not_eligible(self):
+        """The verdict, not just the parse - this is what reached the digest."""
+        from jobfinder import config
+        from jobfinder.profile import load_profile
+
+        class Job:
+            title = "Software Development Engineer II"
+            description = (
+                "- Bachelor's degree in computer science or equivalent\n"
+                "- 5+ years of non-internship professional software "
+                "development experience\n"
+                "- 3+ years of non-internship design or architecture")
+            location = "IN, KA, Bengaluru"
+
+        got = assess(Job(), load_profile(), config.ELIGIBILITY,
+                     today="2026-09-29", counts_from_graduation=True)
+        assert got.bucket == "rejected", got.reasons
+        assert got.degree_substitutable is False
+
+
+class TestTheGateAssumesNothingInYourFavour:
+    """Four defects found by auditing the live eligible list, all the same
+    shape: the gate concluded something in the candidate's favour that it had
+    no evidence for. Each case below was a real row in the database.
+
+    These use the shipped profile and config, not a fixture - a fixture with
+    the attributes the code expects is exactly what hid the dict-vs-getattr bug.
+    """
+
+    @staticmethod
+    def _verdict(title, description="0-2 years of experience",
+                 location="Bengaluru, India"):
+        from jobfinder import config
+        from jobfinder.profile import load_profile
+
+        class Job:
+            pass
+
+        job = Job()
+        job.title, job.description, job.location = title, description, location
+        return assess(job, load_profile(), config.ELIGIBILITY,
+                      today="2026-09-29")
+
+    # -- 1. "Member of Technical Staff" is a role, not a seniority ----------
+    @pytest.mark.parametrize("title,level", [
+        ("Member of Technical Staff, Multilingual", 1.5),
+        ("Member of Technical Staff - Platform Engineering", 1.5),
+        ("Associate Member of Technical Staff", 1.0),
+        ("Senior Member of Technical Staff", 3.0),
+        ("Lead Member of Technical Staff", 4.0),
+        ("AMTS", 1.0), ("SMTS - Backend", 3.0), ("LMTS", 4.0),
+        ("Staff Software Engineer", 4.0),          # real "staff" still counts
+    ])
+    def test_mts_levels(self, title, level):
+        assert title_level(title) == level
+
+    def test_a_plain_mts_role_is_not_rejected_as_staff(self):
+        got = self._verdict("Member of Technical Staff, Agent Code")
+        assert got.bucket == "eligible", got.reasons
+
+    # -- 2. A readable level is not proof of an engineering role ------------
+    def test_a_non_engineering_title_is_rejected(self):
+        got = self._verdict("Customer Success Associate (Denver, CO)",
+                            location="Remote")
+        assert got.bucket == "rejected"
+        assert any("not an engineering title" in r for r in got.reasons)
+
+    @pytest.mark.parametrize("title", [
+        "Data Scientist", "AI Researcher", "Backend Developer", "SDE-1",
+    ])
+    def test_engineering_family_titles_still_pass(self, title):
+        assert self._verdict(title).bucket == "eligible"
+
+    # -- 3. No location is an unknown, not a pass ---------------------------
+    def test_a_missing_location_goes_to_a_human(self):
+        got = self._verdict("Software Engineer", location="")
+        assert got.bucket == "needs_eyeball"
+        assert any("location not stated" in r for r in got.reasons)
+
+    # -- 4. The avoid list has teeth at the gate -----------------------------
+    @pytest.mark.parametrize("title,term", [
+        ("Associate Software Engineer - Test Automation", "test automation"),
+        ("Software Engineer - Release Engineer", "release engineer"),
+        # No readable level - must still be rejected, not sent to a human.
+        ("SDET", "sdet"),
+        ("Software Engineering Intern", "intern"),
+    ])
+    def test_avoided_titles_are_rejected_at_the_gate(self, title, term):
+        got = self._verdict(title)
+        assert got.bucket == "rejected", got.reasons
+        assert any(f"avoid list: {term}" in r for r in got.reasons)
+
+    def test_staff_on_the_avoid_list_does_not_reject_mts(self):
+        """'staff' is on the shipped avoid list. Matched against the raw title
+        it would undo the MTS fix; it must match the neutralised title."""
+        from jobfinder.profile import load_profile
+        assert "staff" in load_profile().avoid_titles
+        assert self._verdict("Member of Technical Staff").bucket == "eligible"
+
+    def test_a_profile_without_an_avoid_list_avoids_nothing(self):
+        """The original contract still holds when no avoid list is configured:
+        the gate then judges level and years only."""
+        class Profile:
+            locations = ["Bengaluru", "India"]
+
+        class Cfg:
+            current_title_level = 1.0
+            max_level_gap = 1.0
+            years_experience_start = "2025-11-01"
+            graduation_year = 2025
+            allow_ftc = False
+
+        class Job:
+            title = "Associate Software Engineer - Test Automation"
+            description = "0-2 years"
+            location = "Bengaluru, India"
+
+        assert assess(Job(), Profile(), Cfg(),
+                      today="2026-09-29").bucket == "eligible"

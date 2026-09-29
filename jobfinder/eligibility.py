@@ -98,11 +98,33 @@ def _normalise(text: str) -> str:
 # 24 Sep 2026), the best-matched live requisition found in research, so reading
 # it wrong loses the single best opening in the market.
 #
-# `[^.]` on both gaps keeps the match inside one sentence, so
-# "Bachelor's degree required. 5+ years of Java." does not read as substitutable.
+# Two rules, and each exists because the previous pattern broke on real data.
+#
+# 1. The "or" must connect DIRECTLY to the number. Amazon's JDs list the degree
+#    and the experience as two separate, both-mandatory bullets:
+#
+#        - Bachelor's degree in computer science or equivalent
+#        - 5+ years of non-internship professional software development
+#
+#    _normalise collapses "\n- " into a space, erasing the bullet boundary, and
+#    the old `[^.]` gaps crossed it freely because bullet lists carry no
+#    periods. So "or equivalent" + "5+ years" read as "a degree satisfies the
+#    5-year alternative", and every Amazon SDE-II demanding 3-5 years landed at
+#    the top of the eligible list - five of the top eight rows. "or equivalent"
+#    now can never be the alternative, because a word sits between "or" and the
+#    digits.
+#
+# 2. No year count between the degree and the "or" (`[^.\d]`). Otherwise
+#    "Bachelor's degree - 5+ years of Java or 3 years of Kotlin" reads the
+#    second clause as a degree substitute.
+#
+# The Visa wording this was built for still matches, as do "OR at least 3
+# years" and "or 3-5 years".
 _DEGREE_OR_YEARS = re.compile(
     r"(?:bachelor|bachelors|bachelor's|master|masters|degree)"
-    r"[^.]{0,40}?\bor\b[^.]{0,20}?(\d+)\s*\+?\s*years?",
+    r"[^.\d]{0,40}?\bor\b[\s,:;–—-]*"
+    r"(?:at\s+least\s+|a\s+minimum\s+of\s+|minimum\s+of\s+|min\.?\s+of\s+)?"
+    r"(\d+)\s*(?:\+|(?:-|–|to)\s*\d+)?\s*\+?\s*(?:years?|yrs?)\b",
     re.IGNORECASE,
 )
 
@@ -188,17 +210,48 @@ _LEVEL_TOKENS: tuple[tuple[float, tuple[str, ...]], ...] = (
     # live Visa wording — and a bare digit token would read the "4" in
     # "(2-4 years)" as level 4 and silently reject an eligible requisition.
     # A false rejection is the expensive direction: he never sees the req.
-    (4.0, ("staff", "principal", "lead", "distinguished", "architect", "iv")),
-    (3.0, ("senior", "sr", "iii", "3")),
+    # SMTS / LMTS / PMTS / AMTS are Salesforce's own rungs of the "Member of
+    # Technical Staff" ladder, so they carry a level even though MTS alone
+    # does not (see _NEUTRAL_PHRASES).
+    (4.0, ("staff", "principal", "lead", "distinguished", "architect", "iv",
+           "lmts", "pmts")),
+    (3.0, ("senior", "sr", "iii", "3", "smts")),
     (2.0, ("ii", "2", "intermediate")),
     (1.0, ("i", "1", "associate", "junior", "jr", "graduate", "trainee",
-           "apprentice")),
+           "apprentice", "amts")),
 )
 
 # A role noun with no level token at all sits between 1 and 2: these are the
 # requisitions that are genuinely open to both a first-jobber and a two-year
 # engineer, and treating them as level 1 or level 2 would be a guess.
-_ROLE_NOUNS = ("engineer", "developer", "sde")
+#
+# The same list is the engineering-family check in assess(): a readable title
+# carrying none of these is not an engineering role. Greenhouse, Lever and
+# Ashby return a company's WHOLE board, not just engineering, so without this
+# "Customer Success Associate" reached the eligible list - level 1 by the word
+# "Associate", and nothing asked whether it was an engineering job at all.
+_ROLE_NOUNS = ("engineer", "developer", "sde", "swe", "programmer",
+               "scientist", "researcher", "dev")
+
+# Phrases that look like a level and are not, rewritten before tokenising.
+#
+# "Member of Technical Staff" is the flat IC title at Cohere, Modal, OpenAI and
+# Anthropic - one title for every level - and the SDE-1/2 rung at Salesforce.
+# Read literally, its "staff" token made it level 4: 39 stored requisitions were
+# rejected with "level 4 is 3 above level 1", a false rejection in the expensive
+# direction on every one. It is a role noun that says nothing about seniority,
+# so it becomes one; "Senior Member of Technical Staff" still reads as senior.
+_NEUTRAL_PHRASES = (
+    (re.compile(r"\bmembers?\s+of\s+(?:the\s+)?technical\s+staff\b",
+                re.IGNORECASE), " engineer "),
+)
+
+
+def _neutralise(title: str) -> str:
+    out = title or ""
+    for pattern, replacement in _NEUTRAL_PHRASES:
+        out = pattern.sub(replacement, out)
+    return out
 
 # Duration spans are stripped from a title BEFORE level tokens are matched.
 #
@@ -258,7 +311,7 @@ def title_level(title: str) -> float | None:
     to `eligible` — an unreadable title is an unanswered question, and answering
     it favourably is how a tool starts recommending Principal roles.
     """
-    tokens = _tokens(_strip_durations(title))
+    tokens = _tokens(_neutralise(_strip_durations(title)))
     if not tokens:
         return None
     for level, needles in _LEVEL_TOKENS:
@@ -429,24 +482,49 @@ def _band_verdict(band: str, candidate_yoe: float) -> str:
 
 
 # ── Step 4: the verifier ─────────────────────────────────────────────────────
-def _location_ok(job, profile) -> tuple[bool, str]:
-    """(eligible, reason). India, or remote with no region restriction."""
+_OK, _FAIL, _UNSURE = "ok", "fail", "unknown"
+
+
+def _avoided_term(title: str, profile) -> str:
+    """The first avoid-list term the title carries as a whole phrase, or "".
+
+    Deliberately stricter than scoring's matcher, which also accepts "every
+    significant word present somewhere" - that looser rule is what stacked three
+    -25 penalties onto one title. A gate rejection is a verdict rather than a
+    nudge, so it needs the exact phrase.
+    """
+    haystack = _tokens(_neutralise(title))
+    for term in setting(profile, "avoid_titles", []) or []:
+        needle = _tokens(term)
+        if needle and _has_token(haystack, needle):
+            return term
+    return ""
+
+
+def _location_ok(job, profile) -> tuple[str, str]:
+    """(verdict, reason). India, or remote with no region restriction.
+
+    Three verdicts, not two. A missing location used to return a PASS, which
+    contradicted this module's own precedence rule - eligible only on
+    deterministic evidence - and put a "Software Engineer" with no location at
+    all into the eligible list. An absent location is not a rejection either
+    (Workday list payloads often omit it), so it is an unknown and goes to a
+    human, exactly like an unreadable title.
+    """
     location = _normalise(getattr(job, "location", "") or "").lower()
     places = [p for p in setting(profile, "locations", []) or []
               if (p or "").strip().lower() != "remote"]
     if not location:
-        # A missing location is not a rejection — Workday list payloads often
-        # carry one and often do not. It is judged by the other checks.
-        return True, "location not stated"
+        return _UNSURE, "location not stated; needs a human read"
     if any(_has_token(_tokens(location), _tokens(place)) for place in places
            if _tokens(place)):
-        return True, f"location matches: {getattr(job, 'location', '')}"
+        return _OK, f"location matches: {getattr(job, 'location', '')}"
     if "remote" in location:
         region = _remote_region(location)
         if region:
-            return False, f"remote but restricted to {region}"
-        return True, "remote, region unspecified"
-    return False, f"location outside targets: {getattr(job, 'location', '')}"
+            return _FAIL, f"remote but restricted to {region}"
+        return _OK, "remote, region unspecified"
+    return _FAIL, f"location outside targets: {getattr(job, 'location', '')}"
 
 
 def assess(job, profile, cfg, *, today=None, classify=None,
@@ -492,14 +570,35 @@ def assess(job, profile, cfg, *, today=None, classify=None,
         reasons.append("fixed-term contract role, allowed by config")
 
     # -- location -------------------------------------------------------------
-    ok, why = _location_ok(job, profile)
-    (reasons if ok else rejections).append(why)
+    where, why = _location_ok(job, profile)
+    {_OK: reasons, _FAIL: rejections, _UNSURE: unknowns}[where].append(why)
 
     # -- Step 3: title proximity ---------------------------------------------
     level = title_level(title)
     gap = None if level is None else round(level - current_level, 2)
+
+    # The avoid list is a career-direction decision, and the eligible bucket is
+    # what reaches his phone as "you qualify for these". Scoring alone cannot
+    # keep a row out of that bucket - it only ranks - so a "Test Automation"
+    # role stating 0-2 years was reaching the digest as eligible.
+    #
+    # Checked on its own, outside the level chain below: it is a definite
+    # verdict, so it must not depend on whether the level was readable. Inside
+    # the chain, "SDET" and "Software Engineering Intern" - no readable level -
+    # took the "unreadable" branch first and landed in needs_eyeball.
+    #
+    # Matched against the NEUTRALISED title, or "staff" on the avoid list would
+    # re-reject every "Member of Technical Staff".
+    avoided = _avoided_term(title, profile)
+    if avoided:
+        rejections.append(f"title is on your avoid list: {avoided}")
+
     if level is None:
         unknowns.append("title level unreadable; needs a human read")
+    elif not any(_has_token(_tokens(_neutralise(title)), noun)
+                 for noun in _ROLE_NOUNS):
+        # Readable level, but not an engineering role. See _ROLE_NOUNS.
+        rejections.append(f"not an engineering title: {title}")
     elif gap > max_gap:
         rejections.append(
             f"title proximity: level {level:g} is {gap:g} above level "

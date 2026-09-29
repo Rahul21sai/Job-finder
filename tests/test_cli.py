@@ -534,3 +534,110 @@ class TestDoctorCommand:
         monkeypatch.setattr(llm, "call_llm", lambda *a, **k: "OK")
         jf.main(["doctor", "--resume", cli["master"], "--ping"])
         assert "credential works" in capsys.readouterr().out
+
+
+# ── regate ───────────────────────────────────────────────────────────────────
+def _seed(conn, **fields):
+    """A stored job, inserted the way a sweep would leave it."""
+    from jobfinder.discover.base import JobPosting
+    posting = JobPosting(**{"source": "greenhouse:acme", "company": "Acme",
+                            "location": "Bengaluru, India", "url": "",
+                            **fields})
+    job_id, _ = store.upsert_job(conn, posting)
+    return job_id
+
+
+class TestRegateCommand:
+    """Stored verdicts do not follow a rule change. This project changed the
+    gate's rules four times in one week and each time the database kept showing
+    the old verdicts until a hand-written script re-ran the gate."""
+
+    AMAZON_SDE_II = ("- Bachelor's degree in computer science or equivalent\n"
+                     "- 5+ years of non-internship professional software "
+                     "development experience")
+
+    def test_a_stale_eligible_verdict_is_corrected(self, cli, capsys):
+        with store.session(config.DB_PATH) as conn:
+            job = _seed(conn, title="Software Development Engineer II",
+                        description=self.AMAZON_SDE_II)
+            # What the old "or equivalent" bug wrote.
+            store.set_eligibility(conn, job, "eligible",
+                                  ["degree-substitutable: a degree satisfies "
+                                   "the 5-year alternative"])
+
+        assert jf.main(["regate", "--resume", cli["master"]]) == 0
+
+        with store.session(config.DB_PATH) as conn:
+            row = store.get_job(conn, job)
+        assert row["eligibility"] == "rejected"
+        assert "No longer eligible" in capsys.readouterr().out
+
+    def test_an_unchanged_verdict_keeps_its_stamp(self, cli):
+        """newly_eligible reads assessed_at to decide what is news. Re-stamping
+        an unchanged verdict would re-alert every eligible row next morning."""
+        with store.session(config.DB_PATH) as conn:
+            job = _seed(conn, title="Software Engineer",
+                        description="0-2 years of experience")
+            store.set_eligibility(conn, job, "eligible", ["old wording"])
+            conn.execute("UPDATE jobs SET assessed_at = ? WHERE id = ?",
+                         ("2026-01-01T00:00:00+00:00", job))
+
+        assert jf.main(["regate", "--resume", cli["master"]]) == 0
+
+        with store.session(config.DB_PATH) as conn:
+            row = store.get_job(conn, job)
+        assert row["eligibility"] == "eligible"
+        assert row["assessed_at"] == "2026-01-01T00:00:00+00:00"
+        # ...but the explanation IS refreshed.
+        assert "old wording" not in row["eligibility_reasons"]
+
+    def test_it_makes_no_network_call_by_default(self, cli):
+        """Offline by default. conftest blocks sockets, so any fetch would
+        raise here; a clean exit proves none was attempted."""
+        with store.session(config.DB_PATH) as conn:
+            _seed(conn, title="Software Engineer", url="https://x/needs-jd",
+                  description="")
+        assert jf.main(["regate", "--resume", cli["master"]]) == 0
+
+    def test_an_empty_database_says_so(self, cli, capsys):
+        assert jf.main(["regate", "--resume", cli["master"]]) == 0
+        assert "nothing stored" in capsys.readouterr().out
+
+
+class TestClassifierCircuitBreaker:
+    """check_key only proves a key is present. A present key the gateway does
+    not recognise fails every call - one sweep made one failing request per
+    candidate to learn what the first one already said."""
+
+    def test_stops_calling_after_the_first_credential_failure(self, cli,
+                                                             monkeypatch):
+        calls = []
+
+        def unknown_key(*args, **kwargs):
+            calls.append(1)
+            raise llm.LLMError('401 {"error":"Unknown icaKey"}')
+
+        monkeypatch.setattr(llm, "call_llm", unknown_key)
+        classify, _ = jf._build_classifier()
+        for _ in range(5):
+            with pytest.raises(llm.LLMError):
+                classify("a requirements block")
+        assert len(calls) == 1
+        assert classify.tripped
+
+    def test_a_non_credential_failure_does_not_trip_it(self, cli, monkeypatch):
+        """A timeout is transient. Tripping on it would disable classification
+        for the rest of the run over one slow response."""
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            raise llm.LLMError("upstream timed out")
+
+        monkeypatch.setattr(llm, "call_llm", flaky)
+        classify, _ = jf._build_classifier()
+        for _ in range(3):
+            with pytest.raises(llm.LLMError):
+                classify("a requirements block")
+        assert len(calls) == 3
+        assert not classify.tripped

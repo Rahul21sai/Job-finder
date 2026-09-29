@@ -248,6 +248,37 @@ def set_eligibility(conn, job_id: int, bucket: str,
     )
 
 
+def set_fit_score(conn, job_id: int, score: float,
+                  reasons: list[str]) -> None:
+    """Rewrite a stored fit score after a scoring-rule change.
+
+    Not upsert_job: that also bumps `last_seen`, which means "last seen in a
+    sweep", and a re-score fetched nothing. Stored scores do not follow a rule
+    change on their own - after the QA-steering fix the live rows kept ranking
+    "Associate Software Engineer - Test Automation" first until rescored.
+    """
+    conn.execute("UPDATE jobs SET fit_score = ?, fit_reasons = ? WHERE id = ?",
+                 (score, json.dumps(list(reasons)) if reasons else None,
+                  job_id))
+
+
+def refresh_reasons(conn, job_id: int, reasons: list[str]) -> None:
+    """Rewrite the explanation of a verdict WITHOUT re-stamping it.
+
+    For a requisition whose bucket did not move. `assessed_at` records when the
+    bucket was *reached*, and store.newly_eligible reads it to decide what is
+    news - so re-stamping an unchanged verdict would make every eligible
+    requisition "new" again and re-alert all of them in the next morning brief.
+
+    But the reasons still have to be refreshable: they embed a computed
+    years-of-experience figure, and after the config-read bug they said "has
+    0.0y" on rows where the real figure is 0.9y. A wrong explanation on a right
+    verdict is still a wrong thing shown to a person.
+    """
+    conn.execute("UPDATE jobs SET eligibility_reasons = ? WHERE id = ?",
+                 (json.dumps(list(reasons or [])), job_id))
+
+
 def list_by_eligibility(conn, bucket: str, limit: int = 50) -> list:
     return conn.execute(
         """SELECT * FROM jobs WHERE eligibility = ?
