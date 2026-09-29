@@ -325,3 +325,47 @@ class TestReadJd:
         path = tmp_path / "jd.txt"
         path.write_bytes(b"Caf\xe9 and na\xefve bytes")
         assert "and" in read_jd(jd_file=str(path))
+
+
+class TestWorkdayIsSearchedByPlace:
+    """An unsearched Workday call returns a tenant's global board in its own
+    order, capped near 220 rows. For Visa that meant 73 rows, almost none in
+    India, and the best-matched requisition in research was never fetched."""
+
+    def test_terms_come_from_the_profile_minus_india_and_remote(self):
+        from jobfinder.discover import workday_search_terms
+
+        class Profile:
+            locations = ["Bangalore", "Bengaluru", "Hyderabad", "India",
+                         "Remote", "bengaluru"]
+
+        # "India" substring-matches "Indiana"; "Remote" matches nothing useful.
+        assert workday_search_terms(Profile()) == ["Bangalore", "Bengaluru",
+                                                   "Hyderabad"]
+
+    def test_an_empty_profile_still_searches_somewhere(self):
+        from jobfinder.discover import workday_search_terms
+
+        class Profile:
+            locations = []
+
+        assert workday_search_terms(Profile()) == ["Bengaluru"]
+
+    def test_every_seed_is_searched_once_per_place(self, monkeypatch):
+        from jobfinder import config
+        from jobfinder.discover import run_sources, workday
+
+        calls = []
+        monkeypatch.setattr(workday, "jobs",
+                            lambda t, s, si, c, search="", **kw:
+                            calls.append((t, search)) or [])
+        monkeypatch.setattr(workday, "SEEDS",
+                            [("visa", "wd5", "Visa", "Visa")])
+
+        class Profile:
+            locations = ["Bengaluru", "Hyderabad", "India"]
+            target_titles = ["Software Engineer"]
+            skills = []
+
+        run_sources(Profile(), config, verbose=False)
+        assert sorted(calls) == [("visa", "Bengaluru"), ("visa", "Hyderabad")]

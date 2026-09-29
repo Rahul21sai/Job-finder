@@ -507,3 +507,39 @@ class TestTheGateAssumesNothingInYourFavour:
 
         assert assess(Job(), Profile(), Cfg(),
                       today="2026-09-29").bucket == "eligible"
+
+
+class TestAWorkdayLocationCountIsNotAPlace:
+    """Workday's list payload says "2 Locations" for a multi-location posting;
+    the places themselves are only on the detail page. Read as a place it failed
+    every target, and all 61 such rows in the database were rejected - Visa,
+    Salesforce and Philips engineering roles among them."""
+
+    @pytest.mark.parametrize("location", ["2 Locations", "4 locations",
+                                          "12 Locations"])
+    def test_a_count_goes_to_a_human(self, location):
+        from jobfinder import config
+        from jobfinder.profile import load_profile
+
+        class Job:
+            title = "Software Engineer"
+            description = "0-2 years of experience"
+
+        job = Job()
+        job.location = location
+        got = assess(job, load_profile(), config.ELIGIBILITY,
+                     today="2026-09-29")
+        assert got.bucket == "needs_eyeball", got.reasons
+
+    def test_a_real_place_containing_a_digit_is_still_judged(self):
+        """Only a bare count is special. 'Bengaluru 560001' is a place."""
+        from jobfinder import config
+        from jobfinder.profile import load_profile
+
+        class Job:
+            title = "Software Engineer"
+            description = "0-2 years of experience"
+            location = "Bengaluru 560001, India"
+
+        assert assess(Job(), load_profile(), config.ELIGIBILITY,
+                      today="2026-09-29").bucket == "eligible"

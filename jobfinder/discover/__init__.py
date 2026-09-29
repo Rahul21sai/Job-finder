@@ -63,6 +63,24 @@ REFUSED_SOURCES = {
 }
 
 
+def workday_search_terms(profile) -> list[str]:
+    """The profile's places, minus the two that make bad Workday search text.
+
+    "Remote" matches nothing useful as free text. "India" is dropped because
+    Workday's searchText is a substring match across title and location, and
+    it pulls "Indiana - Indianapolis" into a budget of ~220 rows per call - the
+    same collision research found with a Salesforce query for "Software
+    Engineer India". The city names are what actually appear in India postings.
+    """
+    terms, seen = [], set()
+    for place in getattr(profile, "locations", None) or []:
+        key = (place or "").strip().lower()
+        if key and key not in ("remote", "india") and key not in seen:
+            seen.add(key)
+            terms.append(place.strip())
+    return terms or ["Bengaluru"]
+
+
 def run_sources(profile, config_module,
                 verbose: bool = True) -> tuple[list[JobPosting], list[str]]:
     """Query every configured source. Returns (postings, notes).
@@ -117,10 +135,20 @@ def run_sources(profile, config_module,
     # Workday and Oracle HCM: the only route to the named target companies.
     # Probing Greenhouse, Lever and Ashby for JPMorgan, Goldman, Visa, Apple,
     # Salesforce, Shell and AMD returned 0 boards across 10 slug variants.
+    #
+    # Searched by location, not fetched whole. The adapter pages to a hard stop
+    # of ~220 postings per call, and an unsearched call returns a tenant's
+    # GLOBAL board in its own order - for Visa that was Serbian-speaking sales
+    # reps and East Africa directors, 73 rows of which almost none were in
+    # India, and the best-matched requisition found in research was never
+    # fetched at all. Salesforce alone lists 1,522. One search per configured
+    # place puts the India requisitions inside that budget instead of behind it.
+    places = workday_search_terms(profile)
     for tenant, shard, site, company in workday.SEEDS:
-        tasks.append((f"workday:{tenant}",
-                      lambda t=tenant, s=shard, si=site, c=company:
-                      workday.jobs(t, s, si, c)))
+        for place in places:
+            tasks.append((f"workday:{tenant}:{place}",
+                          lambda t=tenant, s=shard, si=site, c=company, p=place:
+                          workday.jobs(t, s, si, c, p)))
     for host, site_number, company in oracle_hcm.SEEDS:
         # limit=100 rather than the adapter's default 20: JPMorgan alone has
         # 1,666 requisitions, and sortBy=POSTING_DATES_DESC means a narrow page

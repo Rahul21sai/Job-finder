@@ -484,6 +484,10 @@ def _band_verdict(band: str, candidate_yoe: float) -> str:
 # ── Step 4: the verifier ─────────────────────────────────────────────────────
 _OK, _FAIL, _UNSURE = "ok", "fail", "unknown"
 
+# "2 Locations", "4 locations" - Workday's list-payload stand-in for a posting
+# open in several places. Matched on the normalised, lower-cased string.
+_LOCATION_COUNT = re.compile(r"\d+\s+locations?")
+
 
 def _avoided_term(title: str, profile) -> str:
     """The first avoid-list term the title carries as a whole phrase, or "".
@@ -516,6 +520,15 @@ def _location_ok(job, profile) -> tuple[str, str]:
               if (p or "").strip().lower() != "remote"]
     if not location:
         return _UNSURE, "location not stated; needs a human read"
+    if _LOCATION_COUNT.fullmatch(location):
+        # Workday reports a multi-location posting as the literal string
+        # "2 Locations" in its list payload; the real places are only on the
+        # detail page. Read as a place, it failed every target and all 61 such
+        # rows in the database were REJECTED - Visa, Salesforce and Philips
+        # engineering roles among them, any of which may include Bengaluru. A
+        # count is not a location, so it is an unknown.
+        return _UNSURE, (f"posting lists {location} without naming them; "
+                         f"needs a human read")
     if any(_has_token(_tokens(location), _tokens(place)) for place in places
            if _tokens(place)):
         return _OK, f"location matches: {getattr(job, 'location', '')}"
