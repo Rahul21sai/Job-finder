@@ -615,3 +615,138 @@ class TestTheModelIsNotAskedToInventEvidence:
         assert calls == []
         assert got.bucket == "needs_eyeball"
         assert any("nothing about experience" in r for r in got.reasons)
+
+
+class TestPlainLanguage:
+    """The reason strings are an audit trail; `explain` is what a person reads.
+
+    Every input below is a real shape taken from the live database - there were
+    19 of them - so a new reason wording that this table does not cover shows up
+    as a verbatim chip rather than silently vanishing.
+    """
+
+    @staticmethod
+    def one(reason):
+        from jobfinder.eligibility import explain
+        got = explain([reason])
+        return (got[0]["kind"], got[0]["text"]) if got else None
+
+    @pytest.mark.parametrize("reason,kind,text", [
+        # years
+        ("requires 0y, has 0.9y from employment start",
+         "pass", "No minimum experience"),
+        ("requires 1y, has 1.3y from graduation",
+         "pass", "Wants 1 year — you have 1.3"),
+        ("requires 2y, has 0.9y from employment start",
+         "fail", "Wants 2 years — you have 0.9"),
+        ("degree-substitutable: a degree satisfies the 3-year alternative",
+         "pass", "Your degree counts instead of 3 years"),
+        ("classifier band ZERO_TO_TWO against 0.9y from employment start",
+         "pass", "Junior-friendly — AI's read, not stated"),
+        ("classifier band FOUR_PLUS against 0.9y from employment start",
+         "fail", "Wants 4+ years — AI's read, not stated"),
+        ("classifier returned UNKNOWN",
+         "unsure", "AI could not tell the experience level"),
+        ("the posting says nothing about experience at all",
+         "unsure", "Posting never mentions experience"),
+        ("no years stated and no classifier available",
+         "unsure", "No experience level stated"),
+        # seniority
+        ("title proximity: level 1, gap 0", "pass", "Your level"),
+        ("title proximity: level 1.5, gap 0.5", "pass", "Open at your level"),
+        ("title proximity: level 2, gap 1", "pass", "One level up"),
+        ("title proximity: level 3 is 2 above level 1, over the 1 limit",
+         "fail", "Too senior — 2 levels above you"),
+        ("title level unreadable; needs a human read",
+         "unsure", "Cannot tell the seniority from the title"),
+        ("not an engineering title: Customer Success Associate",
+         "fail", "Not an engineering role"),
+        ("title is on your avoid list: test automation",
+         "fail", "On your avoid list (test automation)"),
+        # location
+        ("remote but restricted to united states",
+         "fail", "Remote, but only from united states"),
+        ("remote, region unspecified", "pass", "Remote, no country restriction"),
+        ("location outside targets: US - Austin, TX",
+         "fail", "Not somewhere you want to work"),
+        ("posting lists 2 locations without naming them; needs a human read",
+         "unsure", "Several locations, none of them named"),
+        ("location not stated; needs a human read",
+         "unsure", "No location given"),
+        # contract
+        ("fixed-term contract role and allow_ftc is false",
+         "fail", "Fixed-term contract, not permanent"),
+        ("fixed-term contract role, allowed by config",
+         "pass", "Fixed-term contract"),
+    ])
+    def test_every_live_reason_shape_reads_as_plain_english(self, reason, kind,
+                                                            text):
+        assert self.one(reason) == (kind, text)
+
+    def test_a_gap_of_half_a_level_is_not_called_senior(self):
+        """It means the title carries no rung at all - the posting open to both
+        a first-jobber and a two-year engineer. Calling that senior would put a
+        warning on the friendliest rows on the page."""
+        assert "senior" not in self.one("title proximity: level 1.5, gap 0.5")[1].lower()
+
+    def test_location_matches_is_dropped_as_noise(self):
+        """It repeats the line directly above it in every row."""
+        from jobfinder.eligibility import explain
+        assert explain(["location matches: Bengaluru, India"]) == []
+
+    def test_experience_comes_before_seniority(self):
+        """Ordered by the question a person asks first, and by an explicit topic
+        rather than by sniffing the wording - which broke once, when "AI read"
+        became "AI's read"."""
+        from jobfinder.eligibility import explain
+        got = explain(["title proximity: level 1.5, gap 0.5",
+                       "location matches: X",
+                       "classifier band ZERO_TO_TWO against 0.9y"])
+        assert [c["topic"] for c in got] == ["years", "seniority"]
+
+    def test_an_unknown_reason_is_shown_not_swallowed(self):
+        from jobfinder.eligibility import explain
+        got = explain(["some check nobody has translated yet"])
+        assert got == [{"kind": "unsure", "topic": "other",
+                        "text": "some check nobody has translated yet"}]
+
+    def test_duplicates_collapse(self):
+        from jobfinder.eligibility import explain
+        assert len(explain(["title proximity: level 1, gap 0"] * 3)) == 1
+
+    def test_no_reasons_is_no_chips(self):
+        from jobfinder.eligibility import explain
+        assert explain([]) == [] and explain(None) == []
+
+    @pytest.mark.parametrize("gap,words", [
+        (0, "Your level"), (0.0, "Your level"), (0.5, "Open at your level"),
+        (1, "One level up"), (1.0, "One level up"), (2, "2 levels up"),
+        (None, ""), ("nonsense", ""),
+    ])
+    def test_gap_in_words(self, gap, words):
+        from jobfinder.eligibility import gap_in_words
+        assert gap_in_words(gap) == words
+
+    def test_every_stored_reason_in_the_database_translates(self):
+        """The real corpus, not a fixture. Any reason falling through to "other"
+        is a gap in the table - which is allowed, but should be a deliberate
+        choice rather than a surprise."""
+        import json
+        from jobfinder import store
+        from jobfinder.eligibility import explain
+        try:
+            with store.session() as conn:
+                rows = conn.execute(
+                    "SELECT eligibility_reasons FROM jobs "
+                    "WHERE eligibility_reasons IS NOT NULL LIMIT 4000"
+                ).fetchall()
+        except Exception:
+            pytest.skip("no local database")
+        if not rows:
+            pytest.skip("database has no gated rows")
+        untranslated = set()
+        for row in rows:
+            for chip in explain(json.loads(row[0] or "[]")):
+                if chip["topic"] == "other":
+                    untranslated.add(chip["text"][:70])
+        assert not untranslated, f"reasons with no translation: {untranslated}"

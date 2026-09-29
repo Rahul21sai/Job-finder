@@ -34,9 +34,22 @@ class TailorAborted(RuntimeError):
 
     @property
     def guard_report(self) -> list[dict]:
-        return [{"name": r.name, "passed": r.passed, "blocking": r.blocking,
-                 "problems": r.problems, "notes": r.notes}
-                for r in self.guard_results]
+        return _guard_report(self.guard_results)
+
+
+def _guard_report(results) -> list[dict]:
+    """Guard results as JSON for the store and the API.
+
+    `name` is the identifier - stored, compared, asserted on - and `label` is the
+    same thing for a person to read. Both travel together so no consumer has to
+    own a second copy of the wording; `guards.IN_WORDS` is the one table.
+
+    Rows written before `label` existed simply do not have it, so anything
+    rendering a stored report must fall back to `name`.
+    """
+    return [{"name": r.name, "label": r.label, "passed": r.passed,
+             "blocking": r.blocking, "problems": r.problems, "notes": r.notes}
+            for r in results]
 
 
 @dataclass
@@ -62,9 +75,7 @@ class TailorResult:
 
     @property
     def guard_report(self) -> list[dict]:
-        return [{"name": r.name, "passed": r.passed, "blocking": r.blocking,
-                 "problems": r.problems, "notes": r.notes}
-                for r in self.guard_results]
+        return _guard_report(self.guard_results)
 
 
 # ── Call 1 ───────────────────────────────────────────────────────────────────

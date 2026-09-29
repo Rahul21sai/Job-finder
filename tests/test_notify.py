@@ -1,7 +1,7 @@
 import sqlite3
 
 import pytest
-from jobfinder import notify, report
+from jobfinder import eligibility, notify, report
 
 
 class Cfg:
@@ -65,7 +65,10 @@ def test_digest_reads_sqlite_rows_by_key():
         "72.0 AS fit_score").fetchone()
     text = notify.format_digest([row], [], when="2026-09-28")
     assert "Visa" in text
-    assert "degree-substitutable" in text
+    # The reason field was read - but it prints translated now, not raw.
+    # "degree-substitutable" is the gate's own vocabulary; what reaches the
+    # phone is what it means for the reader.
+    assert "Your degree counts instead of" in text
 
 
 def test_digest_tolerates_a_row_missing_optional_keys():
@@ -86,7 +89,10 @@ def test_eyeball_section_is_also_capped():
     text = notify.format_digest(many[:150], many[150:], when="2026-09-28")
     assert len(text) <= 4096
     assert "150" in text            # both true totals stated
-    assert "eyeball" in text.lower()
+    # Asserting the reader-facing phrase, not the bucket name: the section used
+    # to be headed "NEEDS AN EYEBALL", which is the gate's word for it and not
+    # anyone else's.
+    assert "need your look" in text.lower()
 
 
 def test_send_returns_true_when_telegram_accepts(monkeypatch):
@@ -171,13 +177,13 @@ class TestInferredEvidenceIsMarked:
     def test_only_the_inferred_row_is_marked(self):
         text = notify.format_digest([self.STATED, self.INFERRED], [],
                                     when="2026-09-29")
-        assert "Founding AI Engineer [model's read]" in text
+        assert f"Founding AI Engineer {notify.INFERRED_MARK}" in text
         before = text.split("Founding AI Engineer")[0]
-        assert "model's read" not in before
+        assert notify.INFERRED_PHRASE not in before
 
     def test_a_stated_row_carries_no_marker(self):
         text = notify.format_digest([self.STATED], [], when="2026-09-29")
-        assert "model's read" not in text
+        assert notify.INFERRED_PHRASE not in text
 
     def test_it_survives_a_sqlite_row(self):
         """Rows arrive as sqlite3.Row with reasons stored as a JSON string."""
@@ -191,8 +197,30 @@ class TestInferredEvidenceIsMarked:
                      ("VDocs", "Founding AI Engineer", "Noida", "", 85.0,
                       json.dumps(["classifier band ZERO_TO_TWO against 0.9y"])))
         row = conn.execute("SELECT * FROM j").fetchone()
-        assert "[model's read]" in notify.format_digest([row], [],
-                                                       when="2026-09-29")
+        assert notify.INFERRED_MARK in notify.format_digest(
+            [row], [], when="2026-09-29")
+
+    def test_the_caveat_is_stated_once_not_twice(self):
+        """The title line carries the mark and the reason line drops it.
+
+        `eligibility.explain` puts the same phrase on the years chip, so without
+        the strip in `_reasons` a three-line block said "AI's read, not stated"
+        twice - which reads as two independent caveats rather than one fact.
+        """
+        text = notify.format_digest([self.INFERRED], [], when="2026-09-29")
+        assert text.count(notify.INFERRED_PHRASE) == 1
+
+    def test_the_inference_phrase_matches_what_eligibility_emits(self):
+        """notify strips a literal suffix that eligibility.py owns the wording of.
+
+        If that wording changes, the strip silently stops matching and the
+        digest prints the caveat twice again. This is the assertion that fails
+        instead.
+        """
+        checks = eligibility.explain(self.INFERRED["eligibility_reasons"])
+        years = [c for c in checks if c["topic"] == "years"]
+        assert years, "the classifier-band reason should produce a years check"
+        assert years[0]["text"].endswith(notify._INFERENCE_SUFFIX)
 
 
 class TestLongLocationsDoNotEatTheDigest:

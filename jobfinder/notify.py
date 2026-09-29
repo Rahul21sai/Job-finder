@@ -52,8 +52,8 @@ FOOTER = "Full list: jf eligible"
 # a failure it trains him to ignore the message, and then it fails on the one
 # day that matters.
 QUIET_DAY = (
-    "No eligible requisitions today, and nothing waiting on an eyeball.\n\n"
-    "The scan ran and the board was quiet. An opening at this level is rare "
+    "Nothing matched you today, and nothing needs your look.\n\n"
+    "The scan ran and the boards were quiet. An opening at your level is rare "
     "- Visa India had 1 of 45 - so most days read exactly like this one."
 )
 
@@ -95,9 +95,30 @@ def _reason_list(row) -> list[str]:
     return parts
 
 
+#: Wording for a verdict whose years evidence came from the classifier rather
+#: than from the posting. One phrase, three uses: the title-line mark here, the
+#: suffix `eligibility._plain` puts on the years chip, and the thing `_reasons`
+#: strips so the caveat is not printed twice in one four-line block. The title
+#: line is the copy that stays, because the reason line can be truncated away.
+#: `test_the_inference_phrase_matches_what_eligibility_emits` fails if the two
+#: modules drift, which is the only way the strip below can silently stop
+#: working.
+INFERRED_PHRASE = "AI's read, not stated"
+INFERRED_MARK = f"[{INFERRED_PHRASE}]"
+_INFERENCE_SUFFIX = f" — {INFERRED_PHRASE}"
+
+
 def _reasons(row) -> str:
-    """The same reasons, joined and truncated for one digest line."""
-    parts = _reason_list(row)
+    """The reasons in plain language, joined and truncated for one digest line.
+
+    Translated through `eligibility.explain` rather than printed raw. The stored
+    reasons are an audit trail - "requires 2y, has 0.9y from employment start" -
+    and this message is read on a phone by someone deciding whether to open the
+    posting. Going through `explain` is also what stops the digest and the web
+    page from describing the same verdict in two different vocabularies.
+    """
+    checks = eligibility.explain(_reason_list(row))
+    parts = [check["text"].replace(_INFERENCE_SUFFIX, "") for check in checks]
     joined = "; ".join(part for part in parts if part)
     if len(joined) > REASON_CHARS:
         joined = joined[: REASON_CHARS - 1].rstrip() + "."
@@ -133,7 +154,9 @@ def _eligible_block(index: int, row) -> str:
     # rather than buried in the reason text. On the first live run 8 of 29
     # eligible rested on inference, and all 8 were postings that listed
     # "experience with X" as a skill while stating no years at all.
-    mark = " [model's read]" if eligibility.rests_on_inference(
+    # Same words the web UI puts on the chip - see INFERRED_PHRASE. Two
+    # phrasings for one fact is how a reader ends up thinking they are two.
+    mark = f" {INFERRED_MARK}" if eligibility.rests_on_inference(
         _reason_list(row)) else ""
     lines = [f"{index}. {company} - {title}{mark}"]
 
@@ -194,8 +217,11 @@ def format_digest(eligible: list, needs_eyeball: list, *, when: str,
     eligible = list(eligible or [])
     eyeball = list(needs_eyeball or [])
 
+    # Plain language, matching the web UI: "eligible" and "to eyeball" are the
+    # gate's internal bucket names, and this message is read on a phone at
+    # 08:30 by someone who has not opened the code that day.
     header = (f"Req Radar - {when}\n"
-              f"{len(eligible)} eligible, {len(eyeball)} to eyeball")
+              f"{len(eligible)} match you, {len(eyeball)} need your look")
 
     if not eligible and not eyeball:
         return f"{header}\n\n{QUIET_DAY}"
@@ -210,20 +236,20 @@ def format_digest(eligible: list, needs_eyeball: list, *, when: str,
     reserve = 200 if eyeball else 0
 
     if eligible:
-        heading = "ELIGIBLE"
+        heading = "JOBS THAT MATCH YOU"
         kept, used = _take([_eligible_block(i, row)
                             for i, row in enumerate(eligible, 1)],
                            max(0, budget - reserve - len(heading) - 1),
-                           "eligible", "\n\n")
+                           "matches", "\n\n")
         if kept:
             sections.append(heading + "\n" + "\n\n".join(kept))
             budget -= len(heading) + 1 + used
 
     if eyeball:
-        heading = "NEEDS AN EYEBALL"
+        heading = "NEED YOUR LOOK (years not stated)"
         kept, _ = _take([_eyeball_line(row) for row in eyeball],
                         max(0, budget - len(heading) - 1),
-                        "to eyeball", "\n")
+                        "to check", "\n")
         if kept:
             sections.append(heading + "\n" + "\n".join(kept))
 

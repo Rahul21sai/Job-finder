@@ -251,6 +251,175 @@ def rests_on_inference(reasons) -> bool:
     return any(CLASSIFIER_REASON_MARKER in str(r) for r in reasons or ())
 
 
+# ── Plain language ───────────────────────────────────────────────────────────
+# The reason strings this module writes are an audit trail: they name the check,
+# the measured value and the limit, which is exactly what you want when a verdict
+# looks wrong. They are not what a person wants to read at 08:30.
+#
+# "title proximity: level 1.5, gap 0.5" states a metric this module invented.
+# "requires 0y, has 0.9y from employment start" leads with a zero and ends with
+# an implementation detail. "location matches: Bangalore" repeats the line
+# directly above it. So `explain` gives the CONSEQUENCE - what the check means
+# for whether to spend an evening on this posting - and drops the ones that say
+# nothing.
+#
+# It lives beside the code that writes the reasons so the wording has one owner;
+# the CLI and the web UI both read it and neither re-parses these strings.
+_DROP = ("location matches:",)
+
+# A gap of 0.5 is not "slightly senior" - it means the title carries no rung at
+# all ("Software Engineer", not "Software Engineer II"), which is precisely the
+# posting open to both a first-jobber and a two-year engineer. Calling that
+# senior would put a warning on the friendliest rows on the page.
+_GAP_WORDS = (
+    (0.0, "Your level"),
+    (0.5, "Open at your level"),
+    (1.0, "One level up"),
+)
+
+_BANDS_IN_WORDS = {
+    "NEW_GRAD": "Open to new graduates",
+    "ZERO_TO_TWO": "Junior-friendly",
+    "TWO_TO_FOUR": "Wants 2-4 years",
+    "FOUR_PLUS": "Wants 4+ years",
+    "SENIOR": "A senior role",
+}
+
+#: Chips are ordered by the question a person asks first. An explicit topic
+#: rather than a guess from the wording, which broke once already when
+#: "AI read" became "AI's read".
+_TOPIC_ORDER = {"years": 0, "seniority": 1, "location": 2, "contract": 3,
+                "other": 4}
+
+
+def gap_in_words(gap) -> str:
+    """Your level / Open at your level / One level up, or "" if unknown."""
+    if gap is None:
+        return ""
+    try:
+        value = float(gap)
+    except (TypeError, ValueError):
+        return ""
+    for threshold, words in _GAP_WORDS:
+        if value <= threshold:
+            return words
+    return f"{value:g} levels up"
+
+
+def _plain(reason: str) -> tuple[str, str, str] | None:
+    """(kind, topic, text) for one reason, or None to drop it.
+
+    kind is "pass", "fail" or "unsure" - how the chip should read. It comes from
+    the reason's own wording rather than from which bucket stored it, so one
+    reason can be rendered on its own.
+    """
+    raw = " ".join(str(reason or "").split())
+    low = raw.lower()
+    if not raw or any(low.startswith(d) for d in _DROP):
+        return None
+
+    def grab(pattern):
+        found = re.search(pattern, raw, re.IGNORECASE)
+        return found.groups() if found else None
+
+    # -- years ---------------------------------------------------------------
+    if low.startswith("degree-substitutable"):
+        got = grab(r"(\d+(?:\.\d+)?)-year")
+        return "pass", "years", (
+            f"Your degree counts instead of {got[0] if got else 'the stated'} "
+            f"years")
+
+    if low.startswith("requires"):
+        got = grab(r"requires\s+(\d+(?:\.\d+)?)y,\s*has\s+(\d+(?:\.\d+)?)y")
+        if not got:
+            return "unsure", "years", raw
+        want, have = float(got[0]), float(got[1])
+        if want <= 0:
+            return "pass", "years", "No minimum experience"
+        kind = "pass" if want <= have else "fail"
+        plural = "s" if want != 1 else ""
+        return kind, "years", f"Wants {want:g} year{plural} — you have {have:g}"
+
+    if CLASSIFIER_REASON_MARKER in low:
+        band = (grab(r"band\s+([A-Z_]+)") or ("",))[0]
+        words = _BANDS_IN_WORDS.get(band, band.lower().replace("_", " "))
+        kind = "pass" if band in ("NEW_GRAD", "ZERO_TO_TWO") else "fail"
+        # Straight apostrophe on purpose: this text is printed to a Windows
+        # console as well as rendered as HTML, and a curly one survives the
+        # browser while mangling the terminal.
+        return kind, "years", f"{words} — AI's read, not stated"
+
+    if low.startswith("classifier returned"):
+        return "unsure", "years", "AI could not tell the experience level"
+    if "nothing about experience" in low:
+        return "unsure", "years", "Posting never mentions experience"
+    if low.startswith("no years stated"):
+        return "unsure", "years", "No experience level stated"
+
+    # -- seniority -----------------------------------------------------------
+    if low.startswith("title proximity"):
+        got = grab(r"gap\s+(-?\d+(?:\.\d+)?)")
+        if got:
+            return "pass", "seniority", gap_in_words(got[0])
+        got = grab(r"level\s+(\d+(?:\.\d+)?)\s+is\s+(\d+(?:\.\d+)?)\s+above")
+        if got:
+            steps = float(got[1])
+            plural = "s" if steps != 1 else ""
+            return "fail", "seniority", (f"Too senior — {steps:g} level"
+                                         f"{plural} above you")
+        return "fail", "seniority", "Seniority is out of range"
+    if low.startswith("title level unreadable"):
+        return "unsure", "seniority", "Cannot tell the seniority from the title"
+    if low.startswith("not an engineering title"):
+        return "fail", "seniority", "Not an engineering role"
+    if low.startswith("title is on your avoid list"):
+        term = raw.split(":", 1)[1].strip() if ":" in raw else ""
+        suffix = f" ({term})" if term else ""
+        return "fail", "seniority", f"On your avoid list{suffix}"
+
+    # -- location ------------------------------------------------------------
+    if low.startswith("remote but restricted"):
+        where = raw.split("restricted to", 1)[1].strip(" .:")
+        return "fail", "location", f"Remote, but only from {where}"
+    if low.startswith("remote, region"):
+        return "pass", "location", "Remote, no country restriction"
+    if low.startswith("location outside targets"):
+        return "fail", "location", "Not somewhere you want to work"
+    if low.startswith("posting lists") and "locations" in low:
+        return "unsure", "location", "Several locations, none of them named"
+    if low.startswith("location not stated"):
+        return "unsure", "location", "No location given"
+
+    # -- contract ------------------------------------------------------------
+    if "fixed-term" in low and "allow_ftc is false" in low:
+        return "fail", "contract", "Fixed-term contract, not permanent"
+    if "fixed-term" in low:
+        return "pass", "contract", "Fixed-term contract"
+
+    # Unrecognised reasons are shown verbatim rather than hidden: a missing
+    # translation is a gap in the table above, and swallowing it would leave the
+    # verdict unexplained. A test asserts the live corpus has no such gaps.
+    return "unsure", "other", raw
+
+
+def explain(reasons) -> list[dict]:
+    """Reasons as plain-language chips: [{kind, topic, text}].
+
+    Ordered years, seniority, location, contract. Duplicate text collapses.
+    """
+    chips, seen = [], set()
+    for reason in reasons or ():
+        got = _plain(reason)
+        if not got:
+            continue
+        kind, topic, text = got
+        if text in seen:
+            continue
+        seen.add(text)
+        chips.append({"kind": kind, "topic": topic, "text": text})
+    return sorted(chips, key=lambda chip: _TOPIC_ORDER.get(chip["topic"], 9))
+
+
 def mentions_seniority(block: str) -> bool:
     """Whether the block says anything a years classifier could read.
 

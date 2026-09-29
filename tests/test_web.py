@@ -304,3 +304,270 @@ class TestUiCannotDriftFromCli:
         assert "run_sources(" in source
         assert "scoring.fit_score(" in source
         assert "store.record_application(" in source
+
+
+# ── the palette ──────────────────────────────────────────────────────────────
+def _srgb_luminance(rgb):
+    def channel(value):
+        value /= 255
+        return value / 12.92 if value <= 0.03928 else (
+            ((value + 0.055) / 1.055) ** 2.4)
+    red, green, blue = (channel(part) for part in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _hex_to_rgb(text):
+    text = text.lstrip("#")
+    if len(text) == 3:
+        text = "".join(char * 2 for char in text)
+    return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def contrast(foreground, background):
+    """WCAG 2.1 contrast ratio between two hex colours."""
+    high, low = sorted((_srgb_luminance(_hex_to_rgb(foreground)),
+                        _srgb_luminance(_hex_to_rgb(background))),
+                       reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_contrast_helper_agrees_with_the_published_reference_values():
+    """Guard on the guard: a wrong formula would pass every assertion below."""
+    assert round(contrast("#000000", "#FFFFFF"), 2) == 21.0
+    assert round(contrast("#FFFFFF", "#FFFFFF"), 2) == 1.0
+    # W3C's own worked example for #808080 on white.
+    assert 3.9 < contrast("#808080", "#FFFFFF") < 4.0
+
+
+class TestEveryColourPairInTheUiMeetsAa:
+    """Measured against the shipped stylesheet, not against a copy of it.
+
+    This exists because the palette has already been corrected twice for this
+    exact miss - --muted was #63727F at 4.36 and --pending was #8A6D2F at 4.30,
+    both of which look fine and both of which fail AA. The chip tints introduced
+    with the plain-language rewrite land at 4.65, which is 0.15 of margin: close
+    enough that the next small nudge to a tint would break it silently. So the
+    pairs are re-measured from the source on every run rather than recorded as a
+    comment that was true once.
+    """
+
+    #: (label, foreground token or hex, background token or hex). A name
+    #: resolves through the :root block in web.py; a #hex is used literally.
+    PAIRS = [
+        ("body text",            "--ink",     "--field"),
+        ("secondary text",       "--muted",   "--field"),
+        ("secondary on surface", "--muted",   "--surface"),
+        ("eligible verdict",     "--signal",  "--field"),
+        ("a status-bar fault",   "--stop",    "--field"),
+        # Chips are plain coloured text on the row, and a row is --field until
+        # it is hovered, when it becomes --surface. Both states count.
+        ("pass chip",              "--muted",   "--field"),
+        ("pass chip, row hover",   "--muted",   "--surface"),
+        ("unsure chip",            "--pending", "--field"),
+        ("unsure chip, row hover", "--pending", "--surface"),
+        ("failed chip",            "--stop",    "--field"),
+        ("failed chip, row hover", "--stop",    "--surface"),
+    ]
+
+    AA = 4.5
+
+    @staticmethod
+    def tokens():
+        """Every `--name:#hex` declared in web.py's :root block."""
+        import re
+        from jobfinder import web
+        found = dict(re.findall(r"(--[a-z-]+)\s*:\s*(#[0-9A-Fa-f]{3,6})\s*;",
+                                web._PAGE))
+        assert found, "no colour tokens found - did :root move or change shape?"
+        return found
+
+    def resolve(self, value, tokens):
+        if value.startswith("#"):
+            return value
+        assert value in tokens, f"{value} is not declared in :root any more"
+        return tokens[value]
+
+    @pytest.mark.parametrize("label,fg,bg", PAIRS,
+                             ids=[pair[0] for pair in PAIRS])
+    def test_pair_meets_aa(self, label, fg, bg):
+        tokens = self.tokens()
+        ratio = contrast(self.resolve(fg, tokens), self.resolve(bg, tokens))
+        assert ratio >= self.AA, (
+            f"{label}: {fg} on {bg} scores {ratio:.2f}, AA needs {self.AA}")
+
+    def test_a_chip_never_gets_a_background_of_its_own(self):
+        """The pairs above assume a chip sits directly on the row.
+
+        The first build gave chips a `background:var(--field)` pill and tinted
+        variants, which made the measured pairs wrong the moment a row was
+        hovered. Reintroducing any chip background silently invalidates every
+        assertion above, so it fails here instead.
+        """
+        import re
+        from jobfinder import web
+        for rule in re.findall(r"\.chip[^{]*\{([^}]*)\}", web._PAGE):
+            assert "background" not in rule, (
+                f"a .chip rule sets a background: {rule!r}. The contrast pairs "
+                f"in this class measure chip text against the ROW, so a chip "
+                f"background has to be added to PAIRS as well.")
+
+
+class TestEveryTabIsReachableOnAPhone:
+    """The nav hides its scrollbar, so a tab past the right edge is invisible.
+
+    `nav::-webkit-scrollbar{display:none}` is deliberate on a desktop, where the
+    five tabs fit. On a 360px Android they do not: the descriptive labels measure
+    516px and the nav gets 343px, which puts "Skills in demand" off-screen with
+    no scrollbar to hint that it exists. The jargon labels this replaced were
+    376px and did not fit either - measured 2026-09-30 - so the fix is a second,
+    tighter label per tab rather than shorter wording everywhere.
+
+    These assertions are structural, not pixel measurements: pytest has no
+    layout engine, so what it can check is that the mechanism is still wired.
+    """
+
+    @staticmethod
+    def page():
+        from jobfinder import web
+        return web._PAGE
+
+    def test_every_tab_past_the_first_carries_both_labels(self):
+        import re
+        page = self.page()
+        nav = page.split("<nav>", 1)[1].split("</nav>", 1)[0]
+        buttons = re.findall(r"<button data-tab=\"(\w+)\"[^>]*>(.*?)</button>",
+                             nav, re.DOTALL)
+        assert len(buttons) == 5, f"expected 5 tabs, found {len(buttons)}"
+        # "Today" is short enough in both layouts to need only one label.
+        assert buttons[0][0] == "gate"
+        for tab, inner in buttons[1:]:
+            assert 'class="full"' in inner, f"{tab} has no wide label"
+            assert 'class="tight"' in inner, (
+                f"{tab} has no narrow label, so it can be pushed off a phone "
+                f"screen with the scrollbar hidden")
+
+    def test_the_breakpoint_swaps_which_label_shows(self):
+        page = self.page()
+        assert "nav .tight{display:none}" in page
+        mobile = page.split("@media (max-width:620px){", 1)[1]
+        assert "nav .full{display:none}" in mobile
+        assert "nav .tight{display:inline}" in mobile
+
+    def test_the_labels_do_not_carry_their_own_weight(self):
+        """`.on` sets font-weight:500; a bare <b> would make every tab look on."""
+        assert "nav button b{font-weight:inherit}" in self.page()
+
+    def test_the_tight_labels_are_short_enough_to_fit(self):
+        """A crude width budget, since there is no layout engine here.
+
+        Measured in Chrome at 360px: the tight set renders 360px of nav content
+        against 360px of client width, and the five labels total 26 characters.
+        At 14px IBM Plex Sans a character averages under 8px and each button
+        adds 24px of padding, so 26 chars is roughly 208 + 120 = 328px. 30
+        characters is where it stops fitting, so that is the ceiling.
+        """
+        import re
+        nav = self.page().split("<nav>", 1)[1].split("</nav>", 1)[0]
+        tight = re.findall(r'class="tight">([^<]*)<', nav)
+        assert len(tight) == 4
+        total = len("Today") + sum(len(label) for label in tight)
+        assert total <= 30, (
+            f"the narrow tab labels total {total} characters ({tight}); past "
+            f"30 the fifth tab goes off the edge of a 360px screen again")
+
+
+class TestThePageDoesNotSpeakTheSystemsLanguage:
+    """A vocabulary the code uses internally must not reach the reader.
+
+    Every word below was on the page at some point and had to be translated:
+    "requisition" is what an applicant tracking system calls a job, "eyeball"
+    and "bucket" are the gate's names for its own verdicts, "guard" is what the
+    six output checks are called in guards.py, and "gate" is the module. None of
+    them mean anything to someone trying to find a job.
+
+    Scoped to prose and control labels only. The words are legitimate inside
+    code comments, CSS class names, element ids, the `/api/...` paths and
+    `<code>` samples of CLI commands, all of which are stripped before matching.
+    """
+
+    BANNED = ("requisition", "eyeball", "bucket", "guard", "verdict",
+              "needs_eyeball", "ungated", "page_count", "ats_text")
+
+    @staticmethod
+    def visible_prose():
+        """The page's markup with code, comments, script and style removed."""
+        import re
+        from jobfinder import web
+        html = web._PAGE
+        # The <script> and <style> blocks hold comments and identifiers, and the
+        # JS strings inside them are covered by the separate check below.
+        html = re.sub(r"<style>.*?</style>", " ", html, flags=re.DOTALL)
+        html = re.sub(r"<script>.*?</script>", " ", html, flags=re.DOTALL)
+        html = re.sub(r"<!--.*?-->", " ", html, flags=re.DOTALL)
+        html = re.sub(r"<code>.*?</code>", " ", html, flags=re.DOTALL)
+        html = re.sub(r"<[^>]+>", " ", html)          # tags, so ids and classes go
+        return html
+
+    def test_no_banned_word_in_the_static_markup(self):
+        prose = self.visible_prose().lower()
+        for word in self.BANNED:
+            assert word not in prose, (
+                f'"{word}" is in the page\'s visible prose. It is the code\'s '
+                f'word for the thing, not the reader\'s.')
+
+    #: Characters that mean a string literal is code, markup or a fragment of a
+    #: template literal rather than something a person reads. Includes ":" and
+    #: "+", which cost nothing here - none of the page's 13 reader-facing
+    #: literals contain either - and remove the last four false positives.
+    CODEY = set("<>{}$;()=[]|&:+")
+
+    @classmethod
+    def prose_literals(cls):
+        """String literals in the script that are sentences, not identifiers.
+
+        Deliberately conservative: a literal is skipped unless it clearly reads
+        as prose. That means a future banned word inside, say, a string with a
+        colon in it would not be caught - a false negative, which is the right
+        way for this to fail. It never blocks a correct change.
+        """
+        import re
+        from jobfinder import web
+        script = web._PAGE.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+        script = re.sub(r"//[^\n]*", " ", script)
+        script = re.sub(r"/\*.*?\*/", " ", script, flags=re.DOTALL)
+        # Single- and double-quoted literals of 4+ characters. Backtick template
+        # literals are not matched: they interpolate, so a "literal" pulled out
+        # of one is really a fragment of an expression.
+        literals = re.findall(r"'([^'\\\n]{4,})'|\"([^\"\\\n]{4,})\"", script)
+        flat = [part for pair in literals for part in pair if part]
+
+        kept = []
+        for text in flat:
+            stripped = text.strip()
+            if not stripped or " " not in stripped:
+                continue
+            if any(char in stripped for char in cls.CODEY):
+                continue
+            if stripped.startswith(("/", "#", ".", "data-")):
+                continue
+            # A class list: two or three lowercase-hyphen tokens, no English.
+            tokens = stripped.split()
+            if len(tokens) <= 3 and all(
+                    re.fullmatch(r"[a-z][a-z-]*", tok) for tok in tokens):
+                continue
+            kept.append(text)
+        return kept
+
+    def test_the_prose_filter_actually_finds_the_pages_copy(self):
+        """Guard on the guard: an over-strict filter would assert on nothing."""
+        prose = self.prose_literals()
+        assert len(prose) >= 8, f"only {len(prose)} literals kept: {prose}"
+        assert any("match you" in text for text in prose)
+        assert any("Need a" in text for text in prose)
+
+    def test_no_banned_word_in_a_rendered_string(self):
+        offenders = [(word, text) for text in self.prose_literals()
+                     for word in self.BANNED if word in text.lower()]
+        assert not offenders, (
+            "the script writes the code's own vocabulary into the page: "
+            + "; ".join(f'"{w}" in {t!r}' for w, t in offenders))

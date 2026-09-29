@@ -860,8 +860,10 @@ def cmd_daily(args) -> int:
               "actually arrives, so\n  the next run lists them again rather "
               "than skipping them.")
 
+    # Same words as the digest and the web page. The log line below keeps the
+    # short bucket names on purpose - it is parsed, not read.
     print(f"\n  scan {scan} · {fetched} fetched, {new_count} new · "
-          f"{len(eligible)} newly eligible, {len(eyeball)} to eyeball · "
+          f"{len(eligible)} new matches, {len(eyeball)} need a look · "
           f"send {send}\n")
     _daily_log(f"scan={scan} fetched={fetched} new={new_count} "
                f"eligible={len(eligible)} eyeball={len(eyeball)} "

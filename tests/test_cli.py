@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import jf
-from jobfinder import compiler, config, latex, llm, notify, store
+from jobfinder import compiler, config, guards, latex, llm, notify, store
 
 from .pdfbuild import write_pdf
 from .test_pipeline_stub import CANNED_KEYWORDS, JD, make_tailored
@@ -72,7 +72,9 @@ class TestTailorCommand:
         assert "RESUME PIPELINE COMPLETE" in printed
         assert "Naga Sai Rahul Vudumula - Resume (Amazon)" in printed
         assert "ATS score" in printed
-        assert "[PASS] fabrication" in printed
+        # The card prints guards.IN_WORDS, not the slug: this line is read by a
+        # person, and "[PASS] fabrication" was the identifier leaking out.
+        assert f"[PASS] {guards.IN_WORDS['fabrication']}" in printed
 
     def test_records_the_application(self, cli):
         jf.main(base_args(cli))
@@ -365,8 +367,8 @@ class TestDailyCommand:
         assert jf.main(["daily", "--resume", cli["master"]]) == 0
         printed = capsys.readouterr().out
         assert "no boards configured" in printed
-        assert "0 eligible, 0 to eyeball" in printed
-        assert "the board was quiet" in printed
+        assert "0 new matches, 0 need a look" in printed
+        assert "the boards were quiet" in printed
         assert "FAIL" not in printed and "Traceback" not in printed
 
     def test_scan_gate_and_persist_all_happen(self, cli, monkeypatch, capsys):
@@ -401,7 +403,7 @@ class TestDailyCommand:
 
         assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 0
         second = capsys.readouterr().out
-        assert "0 eligible, 0 to eyeball" in second
+        assert "0 new matches, 0 need a look" in second
         assert "Software Engineer, Backend" not in second
         # Still eligible in the database — suppressed from the brief, not
         # dropped from the tool.

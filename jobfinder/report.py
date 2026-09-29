@@ -75,11 +75,14 @@ def summary_card(
 
     if guard_results:
         hr()
-        print("  Guards")
+        print("  Checks")
         for result in guard_results:
             mark = "PASS" if result.passed else ("FAIL" if result.blocking
                                                  else "WARN")
-            print(f"    [{mark}] {result.name}")
+            # result.label, not result.name: "page_count" is the identifier and
+            # this line is read by a person. Same table the web UI uses, so the
+            # two cannot describe one check differently.
+            print(f"    [{mark}] {result.label}")
             for problem in result.problems:
                 print(textwrap.fill(problem, width=_term_width() - 12,
                                     initial_indent="           - ",

@@ -319,3 +319,55 @@ class TestLengthBudget:
         result = guards.check_length_budget(master_tex, tailored)
         assert not result.passed
         assert not result.blocked, "length overrun is settled by the page count"
+
+
+class TestEveryGuardHasAReadableName:
+    """`name` is a slug because it is stored and compared; `label` is for people.
+
+    The UI used to print `name` directly, so a blocked run said "Blocked by the
+    page_count guard". `guards.IN_WORDS` maps them, and this is the assertion
+    that a guard added later does not slip through with an underscore in it.
+    """
+
+    @staticmethod
+    def names_in_the_source():
+        """Every `GuardResult("name", ...)` literal in guards.py."""
+        from jobfinder import config
+        source = (config.ROOT / "jobfinder" / "guards.py").read_text(
+            encoding="utf-8")
+        found = set(re.findall(r'GuardResult\(\s*"([a-z_]+)"', source))
+        assert found, "no GuardResult literals found - did the shape change?"
+        return found
+
+    def test_the_table_covers_every_guard_that_exists(self):
+        missing = self.names_in_the_source() - set(guards.IN_WORDS)
+        assert not missing, (
+            f"these guards have no entry in guards.IN_WORDS: {sorted(missing)}. "
+            f"Without one they print as a slug wherever a person reads them.")
+
+    def test_the_table_has_no_entries_for_guards_that_do_not_exist(self):
+        """A stale entry is a wording nobody will ever see, which rots quietly."""
+        stale = set(guards.IN_WORDS) - self.names_in_the_source()
+        assert not stale, f"guards.IN_WORDS names nothing: {sorted(stale)}"
+
+    def test_no_label_leaks_a_slug(self):
+        for name, label in guards.IN_WORDS.items():
+            assert "_" not in label, f"{name} -> {label!r} still has an underscore"
+            assert label[:1].isupper(), f"{name} -> {label!r} should read as a phrase"
+
+    def test_an_unmapped_guard_still_renders(self):
+        """Degrading to a readable slug beats raising inside a results panel."""
+        assert guards.in_words("some_new_check") == "some new check"
+        assert guards.in_words("") == "unnamed check"
+        assert guards.in_words(None) == "unnamed check"
+
+    def test_the_result_object_exposes_it(self):
+        result = guards.GuardResult("page_count", True)
+        assert result.label == "Still one page"
+
+    def test_the_serialised_report_carries_both(self):
+        """web.py reads `label` and falls back to `name`; both must be present."""
+        from jobfinder import tailor
+        report = tailor._guard_report([guards.GuardResult("fabrication", False)])
+        assert report[0]["name"] == "fabrication"
+        assert report[0]["label"] == "Nothing invented"

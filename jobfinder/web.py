@@ -86,8 +86,14 @@ def api_gate(limit: int = 60):
                 "title": row["title"], "location": row["location"] or "",
                 "url": row["url"] or "", "source": row["source"],
                 "fit": round(row["fit_score"] or 0),
-                "status": row["status"], "reasons": why,
-                "gap": _gap_from(why),
+                "status": row["status"],
+                # `reasons` is the audit trail, kept so a wrong verdict can be
+                # traced. `checks` is what the page shows: the same facts as
+                # plain-English consequences. The translation lives in
+                # eligibility.explain so the CLI and this page cannot drift.
+                "reasons": why,
+                "checks": eligibility.explain(why),
+                "seniority": eligibility.gap_in_words(_gap_from(why)),
                 # Whether the years evidence came from the posting or from the
                 # model. Both reach `eligible`; they are not equally strong.
                 "inferred": eligibility.rests_on_inference(why),
@@ -108,20 +114,27 @@ def api_gate(limit: int = 60):
                 "needs_eyeball": rows("needs_eyeball")}
 
 
-def _gap_from(reasons) -> str | None:
-    """The level gap, pulled out of the gate's own reason text for the gutter.
+def _gap_from(reasons) -> float | None:
+    """The level gap as a number, read back out of the gate's own reason text.
 
     The gate records "title proximity: level 1.5, gap 0.5" as prose because that
-    is what a human needs to read. The gutter needs just the number, and
-    re-deriving it here would mean two places computing the same thing and
-    eventually disagreeing - so it is parsed back out rather than recomputed.
+    is the audit trail. Re-deriving the number here would mean two places
+    computing the same thing and eventually disagreeing, so it is parsed back
+    out instead.
+
+    Returns the raw number. It used to return a pre-formatted "+0.5", which the
+    page then printed verbatim in the row gutter - the single most prominent
+    element on a row, and undecodable: half a level is not something anyone has
+    an intuition for. eligibility.gap_in_words turns it into words.
     """
     import re
     for reason in reasons:
-        match = re.search(r"gap\s+([0-9.]+)", str(reason))
+        match = re.search(r"gap\s+(-?[0-9.]+)", str(reason))
         if match:
-            value = float(match.group(1))
-            return "0" if value == 0 else f"+{value:g}"
+            try:
+                return float(match.group(1))
+            except ValueError:
+                return None
     return None
 
 
@@ -493,16 +506,17 @@ _PAGE = r"""<!doctype html>
     --ink:#17212B;          /* text. genuinely blue-grey, not a tinted black */
     /* #5A6874, not the #63727F this started as: measured against
        --field that scored 4.36 and AA needs 4.5, and it is used at
-       10.5px in the gutter label where the miss matters most. */
+       12.5px on a chip, which is where a miss would matter most. */
     --muted:#5A6874;
     --rule:#C7D0D9;
     --rule-soft:#DDE3E9;
     --signal:#0F6E5C;       /* ELIGIBLE ONLY */
     /* #836728, not the #8A6D2F this started as: measured 4.30 against --field
-       and AA needs 4.5, and it carries the level gap at 18px/500 in the
-       gutter, which is not large text by any definition. Same correction the
-       --muted line above records, for the same reason. */
-    --pending:#836728;      /* waiting on an eyeball */
+       and AA needs 4.5. Same correction the --muted line above records, for
+       the same reason. It is the tightest pair on the page - 4.71 against
+       --field, measured 2026-09-30 - so it is the one a palette nudge breaks
+       first. TestEveryColourPairInTheUiMeetsAa re-measures it every run. */
+    --pending:#836728;      /* nobody can tell yet - needs a human */
     --stop:#A4243B;         /* a failed guard or a hard error. Nothing else. */
     --sans:'IBM Plex Sans','Segoe UI Variable Text','Segoe UI',system-ui,
            -apple-system,sans-serif;
@@ -524,7 +538,7 @@ _PAGE = r"""<!doctype html>
      Only the counts wear it. And td.num rather than .num, because a bare .num
      also caught <th class="num"> and set every numeric column *heading* in the
      typewriter face. */
-  .gap,td.num,.n,code{font-family:var(--mono);
+  td.num,.n,code{font-family:var(--mono);
        font-variant-numeric:tabular-nums}
 
   header{display:flex;justify-content:space-between;align-items:baseline;
@@ -535,6 +549,10 @@ _PAGE = r"""<!doctype html>
   .meta{font-size:12px;color:var(--muted);display:flex;gap:16px;
         flex-wrap:wrap;line-height:1.7}
   .meta b{color:var(--ink);font-weight:500}
+  /* A fault in the status bar is the only thing up here worth interrupting
+     for, so it is the only thing up here that gets a colour. Per-span and not
+     .meta.bad span:last-child, which coloured only one of two faults. */
+  .meta span.bad,.meta span.bad b{color:var(--stop)}
 
   nav{display:flex;gap:4px;padding:0 28px;border-bottom:1px solid var(--rule);
       overflow-x:auto;scrollbar-width:none}
@@ -544,6 +562,10 @@ _PAGE = r"""<!doctype html>
              font:inherit;font-size:14px;white-space:nowrap}
   nav button:hover{color:var(--ink)}
   nav button.on{color:var(--ink);border-bottom-color:var(--ink);font-weight:500}
+  /* <b> only so the two labels are one element each; the weight comes from
+     .on, so it must not be bold by default. */
+  nav button b{font-weight:inherit}
+  nav .tight{display:none}
 
   main{padding:0 28px 64px;max-width:1160px}
   section{display:none} section.on{display:block}
@@ -573,8 +595,14 @@ _PAGE = r"""<!doctype html>
                  max-width:64ch}
 
   /* Rows, not cards. No shadows, no uniform radius. The left rule carries the
-     verdict; the gutter carries the measurement. */
-  .req{display:grid;grid-template-columns:3.4rem 1fr auto;gap:0 18px;
+     verdict; the chips carry the reasoning. Two columns: who the job is, and
+     what you can do about it. The third column - a 3.4rem gutter printing the
+     level gap as "+0.5 level" - is gone. It was the most prominent element on
+     every row and the least readable thing on the page: half a level is not a
+     quantity anyone has an intuition for, and it cost the title 3.4rem of
+     width on a phone to say it. The same fact is now the first chip, in
+     words. */
+  .req{display:grid;grid-template-columns:1fr auto;gap:0 20px;
        align-items:start;padding:14px 16px 14px 0;
        border-bottom:1px solid var(--rule-soft);
        border-left:2px solid var(--rule)}
@@ -583,37 +611,60 @@ _PAGE = r"""<!doctype html>
   .g-eyeball  .req{border-left-color:var(--pending)}
   .req:hover{background:var(--surface)}
 
-  /* The gutter is the level gap - how far above you this requisition sits. A
-     200-application study measured a 22% screen rate within one level and 4%
-     at two or more, so distance is the most load-bearing number on the row and
-     earns the structural position. */
-  .gap{grid-row:span 2;justify-self:end;text-align:right;padding-left:14px;
-       font-size:18px;font-weight:500;line-height:1.35;color:var(--muted)}
-  .g-eligible .gap{color:var(--signal)}
-  .g-eyeball  .gap{color:var(--pending)}
-  .gap small{display:block;font-family:var(--sans);font-size:10.5px;
-             font-weight:400;color:var(--muted)}
-
   .req .who{min-width:0}
   .req .co{font-weight:600;font-size:14px}
   .req .ti{font-size:15px;margin-top:1px;overflow-wrap:anywhere}
   .req .lo{font-size:13px;color:var(--muted);margin-top:3px}
-  .req .why{grid-column:2;font-size:13px;color:var(--muted);margin-top:7px;
-            max-width:78ch}
-  .req ul{margin:4px 0 0;padding-left:16px}
-  .req ul li{margin:2px 0}
-  .req .side{grid-column:3;grid-row:1;display:flex;gap:6px;align-items:center;
+
+  /* One chip per check, each stating a consequence rather than naming the
+     check: "Wants 2 years - you have 0.9", not "requires 2y, has 0.9y from
+     employment start". Wording comes from eligibility.explain so the page and
+     the CLI cannot drift.
+
+     Colour here is deliberately sparse. A chip that PASSED is neutral: the row
+     is already in a group headed "You match these", and the left rule is
+     already pine, so painting four of five chips green would spend the one
+     colour that means "a job exists" on restating the heading. Colour is kept
+     for the two states that want something from the reader - unsure (nobody
+     can tell) and fail (ruled out) - which is also why the glyph, not the
+     colour, is what distinguishes them for anyone who cannot see the
+     difference. */
+  /* No pill, no tint, no border. The first build gave each chip a --field
+     background, which is the page background, so the pill was invisible until
+     you hovered - and the tinted variants then made some chips pills and
+     others not. Measured on 2026-09-30, plain coloured text scores BETTER than
+     the tints did: unsure 4.71 against --field and 5.10 on a hovered row,
+     versus 4.65 on the #F6EFDE tint it replaced. So the tints bought nothing
+     and cost two literals that could drift. A glyph carries the state for
+     anyone who cannot see the colour difference. */
+  .chips{display:flex;flex-wrap:wrap;gap:3px 14px;margin-top:7px}
+  .chip{font-size:12.5px;line-height:1.55;color:var(--muted)}
+  .chip::before{font-family:var(--mono);margin-right:5px}
+  .chip.pass::before{content:"\2713"}
+  .chip.unsure::before{content:"?"}
+  .chip.fail::before{content:"\00D7"}
+  .chip.unsure{color:var(--pending)}
+  .chip.fail{color:var(--stop)}
+
+  .req .side{grid-column:2;grid-row:1;display:flex;gap:6px;align-items:center;
              flex-wrap:wrap;justify-content:flex-end}
-  .fit{font-family:var(--mono);font-variant-numeric:tabular-nums;
-       font-size:13px;color:var(--muted)}
+  /* The primary action on a row. It is a link, not a button, because it
+     navigates - but it is the one thing on the row worth doing first, so it
+     gets weight the two secondary buttons do not. */
+  a.go{font-size:13px;font-weight:500;color:var(--ink);text-decoration:none;
+       border:1px solid var(--ink);padding:3px 10px;border-radius:2px;
+       white-space:nowrap}
+  a.go:hover{background:var(--ink);color:#fff}
+  .go.off{font-size:13px;color:var(--muted);border:1px dashed var(--rule);
+          padding:3px 10px;border-radius:2px}
   a.open{font-size:13px;color:var(--ink);text-decoration:none;
           border-bottom:1px solid var(--rule)}
   a.open:hover{border-bottom-color:var(--ink)}
   button.mini{font:inherit;font-size:12.5px;background:none;cursor:pointer;
               border:1px solid var(--rule);color:var(--muted);padding:3px 9px;
-              border-radius:2px}
+              border-radius:2px;white-space:nowrap}
   button.mini:hover{color:var(--ink);border-color:var(--ink)}
-  .refs{grid-column:2/-1;margin:10px 0 2px;padding:12px 14px;
+  .refs{grid-column:1/-1;margin:10px 0 2px;padding:12px 14px;
         background:var(--surface);border:1px solid var(--rule-soft);
         font-size:13px}
   .refs table{margin:0}
@@ -654,16 +705,14 @@ _PAGE = r"""<!doctype html>
   @media (max-width:620px){
     header,nav,main{padding-left:16px;padding-right:16px}
     .verdict{padding:30px 0 26px}
-    /* The gutter stops spanning rows on a narrow screen: with only two
-       columns the span pushed the location line out of alignment with the
-       title above it. */
-    .req{grid-template-columns:2.8rem 1fr;gap:0 12px;padding-right:0}
-    .gap{grid-row:auto;justify-self:start;text-align:left;padding-left:0;
-         font-size:16px}
-    .gap small{display:inline;margin-left:5px}
-    .req .side{grid-column:1/-1;grid-row:auto;justify-content:flex-start;
-               margin-top:8px}
-    .req .why,.refs{grid-column:1/-1}
+    nav .full{display:none}
+    nav .tight{display:inline}
+    /* One column on a phone: the actions drop under the job rather than
+       competing with the title for a 375px line. */
+    .req{grid-template-columns:1fr;gap:0;padding-right:0}
+    .req .side{grid-column:1;grid-row:auto;justify-content:flex-start;
+               margin-top:10px}
+    .refs{grid-column:1/-1}
   }
 
   /* ── the other four tabs ─────────────────────────────────────────────
@@ -765,11 +814,27 @@ _PAGE = r"""<!doctype html>
   <div class="meta" id="status">loading&hellip;</div>
 </header>
 <nav>
+  <!-- Each label says what you DO there, in the order you would do it: see
+       today's matches, dig through everything, build the resume, track what
+       you sent, and read what the market keeps asking for. "Tailor",
+       "Pipeline" and "Market" were words from inside the code.
+
+       Two labels per tab. Five descriptive labels measure 516px and a phone
+       gives the nav 343px, so on a narrow screen the fifth tab would sit off
+       the right edge with the scrollbar hidden by `nav::-webkit-scrollbar` -
+       unreachable, and invisibly so. The old jargon labels did not fit either
+       (376px), so this is an existing defect rather than a cost of the longer
+       wording, and shortening the labels back would not have fixed it. The
+       tight set measures 249px, which clears a 360px Android too. -->
   <button data-tab="gate" class="on">Today</button>
-  <button data-tab="jobs">All jobs</button>
-  <button data-tab="tailor">Tailor</button>
-  <button data-tab="pipeline">Pipeline</button>
-  <button data-tab="market">Market</button>
+  <button data-tab="jobs"><b class="full">All jobs</b><b
+     class="tight">All</b></button>
+  <button data-tab="tailor"><b class="full">Make a resume</b><b
+     class="tight">Resume</b></button>
+  <button data-tab="pipeline"><b class="full">What I sent</b><b
+     class="tight">Sent</b></button>
+  <button data-tab="market"><b class="full">Skills in demand</b><b
+     class="tight">Skills</b></button>
 </nav>
 <main>
   <section id="gate" class="on">
@@ -788,17 +853,17 @@ _PAGE = r"""<!doctype html>
   </section>
 
   <section id="jobs">
-    <p class="lede">The whole board, <b>including everything the gate ruled
-      out</b>. Today shows only what survived; this is where you audit that
-      verdict, or find a company by name. Ordered by fit, highest first.</p>
+    <p class="lede">Every job found so far, <b>including the ones ruled
+      out</b>. Today only shows what you match; this is where you check that
+      call for yourself, or look up a company by name. Best fit first.</p>
     <div class="filters">
-      <label class="f-sel" for="jBucket">Verdict
+      <label class="f-sel" for="jBucket">Show me
         <select id="jBucket"></select></label>
       <label class="f-q" for="jQ">Company, title or location
         <input id="jQ" type="search" autocomplete="off"></label>
-      <label class="f-num" for="minScore">Minimum fit
+      <label class="f-num" for="minScore">Fit score at least
         <input type="number" id="minScore" value="0" min="0" max="100"></label>
-      <button class="act" id="findBtn">Search boards again</button>
+      <button class="act" id="findBtn">Search the boards again</button>
       <span class="muted" id="findState"></span>
     </div>
     <p class="tally" id="jTally">Reading the board&hellip;</p>
@@ -813,13 +878,16 @@ _PAGE = r"""<!doctype html>
   </section>
 
   <section id="tailor">
-    <p class="lede">Two API calls, then <b>six guards</b>. The master resume is
-      never edited: a tailored copy is written, checked and compiled, and if a
-      guard blocks it the source still lands on disk.</p>
+    <p class="lede">Paste a job description and get a PDF resume rewritten for
+      it. <b>Your master resume is never touched</b> &mdash; this writes a
+      separate copy, then runs six checks on it, the strictest being that
+      nothing appears on the copy that was not already on your master. If a
+      check fails you still get the file, with the reason.</p>
     <div class="block form">
       <h2>The job description</h2>
-      <p class="note">Paste the responsibilities and requirements. Skipping the
-        about-us and benefits boilerplate costs you nothing and saves tokens.</p>
+      <p class="note">Paste the responsibilities and requirements. Leaving out
+        the about-us and benefits boilerplate costs you nothing and makes the
+        run cheaper.</p>
       <div class="row">
         <label for="tCompany">Company<input id="tCompany"></label>
         <label for="tRole">Role<input id="tRole"></label>
@@ -827,11 +895,11 @@ _PAGE = r"""<!doctype html>
       <label for="tJd">Responsibilities and requirements</label>
       <textarea id="tJd"></textarea>
       <div class="row" style="margin-top:14px">
-        <button class="act primary" id="tailorBtn">Tailor the resume</button>
+        <button class="act primary" id="tailorBtn">Build my resume</button>
         <label class="ck"><input type="checkbox" id="tSkip">
-          Write the .tex only, skip the compile</label>
+          Skip the PDF, give me the LaTeX source only</label>
         <label class="ck"><input type="checkbox" id="tAllow">
-          Allow claims that are not on the master</label>
+          Let it add claims that are not on my master resume</label>
         <span class="muted" id="tailorState" style="flex:1 1 100%"></span>
       </div>
     </div>
@@ -879,25 +947,25 @@ _PAGE = r"""<!doctype html>
   </section>
 
   <section id="market">
-    <p class="lede">What the boards actually ask for, counted across every job
-      description tailored against. Only possible because discovery and
-      tailoring share one store.</p>
+    <p class="lede">The skills these job descriptions keep asking for, counted
+      across every one you have built a resume against. Use it to decide what
+      to learn next, and what to put nearer the top of your master resume.</p>
     <div class="split">
       <div>
         <div class="block">
-          <h2>Most requested</h2>
-          <p class="note" id="kwNote">Ordered by how many job descriptions
-            named the term.</p>
+          <h2>What comes up most</h2>
+          <p class="note" id="kwNote">How many job descriptions named each
+            skill.</p>
           <div id="kwBox"></div>
         </div>
       </div>
       <div>
         <div class="block">
-          <h2>Mean coverage by outcome</h2>
-          <p class="note">Whether higher keyword coverage goes with a reply.
-            This stays underpowered until there are enough applications with
-            outcomes to compare, and it is reported as counts rather than a
-            correlation for exactly that reason.</p>
+          <h2>Does matching more skills get replies?</h2>
+          <p class="note">Your own applications, grouped by what came back.
+            Read this one cautiously: it says nothing useful until enough
+            applications have outcomes to compare, which is why it shows plain
+            counts instead of claiming a correlation.</p>
           <div id="outBox"></div>
         </div>
       </div>
@@ -926,25 +994,38 @@ const num = v => Number(v || 0).toLocaleString();
 
 async function status(){
   const s = await get('/api/status');
-  $('#status').innerHTML =
-    `<span>engine <b>${esc(s.engine || 'none')}</b></span>`
-  + `<span>model <b>${esc(s.model)}</b> via <b>${esc(s.provider)}</b></span>`
-  // A set key is the expected state and gets no colour. A missing one stops
-  // the tool dead, which is what --stop is for.
-  + (s.key_ok ? '<span>key <b>set</b></span>'
-              : '<span>key <b style="color:var(--stop)">missing</b></span>')
-  + `<span><b class="n">${num(s.jobs)}</b> requisitions</span>`
-  + `<span><b class="n">${num(s.applications)}</b> applications</span>`
-  + `<span><b class="n">${num(s.boards)}</b> boards</span>`;
+  // This bar used to read: "engine pdflatex - model claude-sonnet-5 via ica -
+  // key set - 14,813 requisitions - 0 applications - 28 boards". Four of those
+  // six facts are only worth knowing when they are WRONG, and "key set" is a
+  // line of text whose entire content is that nothing is the matter. So the
+  // healthy state is three plain counts; the machinery appears only when it is
+  // broken, which is the only time anyone would look for it. Nothing is lost -
+  // the full configuration is on hover, and /api/status still returns it all.
+  const faults = [];
+  if (!s.key_ok)
+    faults.push('<span class="bad">no API key &mdash; '
+              + '<b>add ICA_API_KEY to .env</b></span>');
+  if (!s.engine)
+    faults.push('<span class="bad">no LaTeX engine &mdash; '
+              + '<b>resumes cannot build</b></span>');
+
+  const bar = $('#status');
+  bar.title = `model ${s.model} via ${s.provider}`
+            + ` · pdf engine ${s.engine || 'none'}`;
+  bar.innerHTML =
+    `<span><b class="n">${num(s.jobs)}</b> jobs tracked</span>`
+  + `<span>from <b class="n">${num(s.boards)}</b> job boards</span>`
+  + `<span><b class="n">${num(s.applications)}</b> applications sent</span>`
+  + faults.join('');
 }
 
 // ── the board ───────────────────────────────────────────────────────────────
 // 7,379 rows, 98.9% of them ruled out. What makes that usable is the gate's
 // verdict on every row and a selector that states the census before you touch
 // it, so the shape of the market is visible without trying each filter.
-const BUCKETS = [['', 'Everything'], ['eligible', 'Eligible'],
-                 ['needs_eyeball', 'Waiting on an eyeball'],
-                 ['rejected', 'Ruled out'], ['ungated', 'Not gated yet']];
+const BUCKETS = [['', 'Everything'], ['eligible', 'You match these'],
+                 ['needs_eyeball', 'Need a look from you'],
+                 ['rejected', 'Ruled out'], ['ungated', 'Not checked yet']];
 let jShown = 60;
 
 // The verdict column earns its place only when the verdict varies. Filter to
@@ -952,8 +1033,8 @@ let jShown = 60;
 // job, so it drops out - except under "ruled out", where the interesting part
 // is *which* check failed and that does vary.
 function verdictHead(bucket){
-  if (bucket === 'rejected') return '<th>Failed on</th>';
-  return bucket ? '' : '<th>Verdict</th>';
+  if (bucket === 'rejected') return '<th>Why not</th>';
+  return bucket ? '' : '<th>Can you apply?</th>';
 }
 
 function verdictCell(j, bucket){
@@ -962,13 +1043,13 @@ function verdictCell(j, bucket){
       || 'another check')}</td>`;
   if (bucket) return '';
   if (j.eligibility === 'eligible')
-    return '<td class="v v-eligible">eligible</td>';
+    return '<td class="v v-eligible">you match</td>';
   if (j.eligibility === 'needs_eyeball')
-    return '<td class="v v-eyeball">waiting on an eyeball</td>';
+    return '<td class="v v-eyeball">needs your look</td>';
   if (j.eligibility === 'rejected')
     return `<td class="v v-rejected">ruled out${j.ruled_out_on
       ? ' on ' + esc(j.ruled_out_on) : ''}</td>`;
-  return '<td class="v v-ungated">not gated yet</td>';
+  return '<td class="v v-ungated">not checked yet</td>';
 }
 
 async function board(){
@@ -996,7 +1077,7 @@ async function board(){
       <td class="muted">${esc(j.source)}</td>
       <td class="acts-cell">${j.url ? `<a class="open" href="${esc(j.url)}"
         target="_blank" rel="noopener">Open</a> ` : ''}<button class="mini"
-        data-open="${j.id}">Tailor</button></td>
+        data-open="${j.id}">Resume</button></td>
     </tr>`).join(''), 'wide');
 
   const total = matched[bucket];
@@ -1013,10 +1094,10 @@ async function board(){
     // Zero eligible is the ordinary morning, not a failure, and the tab has to
     // say which of the two it is.
     $('#jMore').innerHTML = '<span class="muted">' + (bucket === 'eligible'
-      ? 'Visa India had one requisition at this level out of 45 open '
-      + 'engineering roles. Zero here means the gate ran and found nothing '
-      + 'yet, not that it broke.'
-      : 'Lower the minimum fit, clear the text box, or widen the verdict to '
+      ? 'Visa India had one opening at your level out of 45 engineering '
+      + 'roles. Zero here means the check ran and found nothing yet, not '
+      + 'that it broke.'
+      : 'Try a lower fit score, an empty search box, or set "Show me" to '
       + 'everything.') + '</span>';
   else if (rows.length < total)
     $('#jMore').innerHTML = `<button class="mini" data-more="1">Show `
@@ -1086,10 +1167,15 @@ const flagged = p => {
   return at < 0 ? s : s.slice(0, at + 2) + '<b>' + s.slice(at + 2) + '</b>';
 };
 
-// One row per guard, verdict word first. Six run on every pass and the reading
+// `label` is the guard's name in words and comes from guards.IN_WORDS, so this
+// page and `jf tailor` cannot describe the same check differently. `name` is the
+// fallback: rows stored before label existed do not carry it.
+const gname = g => esc(g.label || g.name || 'check');
+
+// One row per check, verdict word first. Six run on every pass and the reading
 // you want is "which of these stopped me", which a row of pills cannot give
 // you without hovering each one. A pass carries no colour: it is the expected
-// case, and it must never be pine - pine means a requisition exists.
+// case, and it must never be pine - pine means a job exists.
 function guardRows(list){
   return '<div class="verdicts">' + (list || []).map(g => {
     const state = g.passed ? '' : (g.blocking ? 'fail' : 'warn');
@@ -1097,7 +1183,7 @@ function guardRows(list){
     const detail = (g.problems || []).concat(g.notes || []);
     return `<div class="guard ${state}">
       <div class="mark">${mark}</div>
-      <div class="gname">${esc(g.name)}</div>
+      <div class="gname">${gname(g)}</div>
       ${detail.length ? '<ul>' + detail.map(p =>
         `<li>${flagged(p)}</li>`).join('') + '</ul>' : ''}
     </div>`;
@@ -1109,17 +1195,17 @@ function tailorHeadline(t){
   const blocked = guards.filter(g => !g.passed && g.blocking);
   const warned = guards.filter(g => !g.passed && !g.blocking);
   if (t.state === 'error')
-    return '<p class="headline bad">That run stopped before the guards.</p>';
+    return '<p class="headline bad">That run stopped before it could check '
+         + 'anything.</p>';
   if (blocked.length)
-    return `<p class="headline bad">Blocked by the `
-      + `${blocked.map(g => esc(g.name)).join(' and ')} guard`
-      + `${blocked.length > 1 ? 's' : ''}.</p>`;
+    return `<p class="headline bad">Not safe to send &mdash; failed on `
+      + `${blocked.map(gname).join(' and ')}.</p>`;
   if (warned.length)
-    return `<p class="headline">Written, with `
-      + `${warned.length === 1 ? 'one warning' : warned.length + ' warnings'} `
+    return `<p class="headline">Resume written, with `
+      + `${warned.length === 1 ? 'one thing' : warned.length + ' things'} `
       + `worth reading before you send it.</p>`;
-  return `<p class="headline">Written, and all `
-    + `${guards.length} guards passed.</p>`;
+  return `<p class="headline">Resume written, and all `
+    + `${guards.length} checks passed.</p>`;
 }
 
 async function runTailor(extra){
@@ -1128,7 +1214,7 @@ async function runTailor(extra){
   }, extra);
   $('#tailorBtn').disabled = true;
   $('#tailorState').textContent =
-    'Two API calls, then six guards, then the compile…';
+    'Reading the job, rewriting, checking, then building the PDF…';
   $('#tailorOut').style.display = 'none';
   const r = await post('/api/tailor', body);
   if (r.error) {
@@ -1253,9 +1339,9 @@ async function channels(){
         &ldquo;I am being ghosted&rdquo; into &ldquo;this channel knocks me out
         on a form field&rdquo;.</p>
         <p>Record a reply with <code>jf respond &lt;app-id&gt; human</code>, or
-        <code>knockout</code>, or <code>silence</code>. The bucket is derived
-        from the timestamps rather than from the word you typed, so the two can
-        be checked against each other.</p></div>`;
+        <code>knockout</code>, or <code>silence</code>. Which of the three it
+        counts as is worked out from the timestamps, not from the word you
+        typed, so if the two disagree you will see it.</p></div>`;
 }
 
 async function pipeline(){
@@ -1338,51 +1424,58 @@ async function market(){
 // the normal case - Visa India had one requisition at this level out of 45 - so
 // an empty board has to read as the instrument working, never as a failure.
 function verdictLine(c){
+  // "requisition" is the word an applicant tracking system uses. A person
+  // says "job". The counts also say what each number MEANS for the reader
+  // rather than naming the check that produced it.
   const n = c.eligible;
   if (!c.eligible && !c.needs_eyeball && !c.rejected)
-    return ['Nothing scanned yet.', 'Run a scan and this fills in.'];
+    return ['Nothing scanned yet.',
+            'Press Scan for new jobs and this page fills in.'];
   if (n === 0)
-    return ['Nothing you qualify for today.',
-            `<b>${c.needs_eyeball}</b> waiting on an eyeball, and `
-          + `<b>${c.rejected.toLocaleString()}</b> ruled out on level, `
-          + `location or contract type.`];
-  return [n === 1 ? 'One requisition you qualify for.'
-                  : `${n} requisitions you qualify for.`,
-          `Plus <b>${c.needs_eyeball}</b> waiting on an eyeball. `
-        + `Apply early &mdash; these do not stay open.`];
+    return ['No jobs match you today.',
+            `<b>${c.needs_eyeball}</b> need a quick look from you, and `
+          + `<b>${c.rejected.toLocaleString()}</b> were ruled out — wrong `
+          + `seniority, wrong place, or asking for more years than you have.`];
+  return [n === 1 ? 'One job matches you.' : `${n} jobs match you.`,
+          `<b>${c.needs_eyeball}</b> more need a quick look. `
+        + `Openings at your level are rare and close fast, so start today.`];
 }
 
 function reqRow(r, showWhy){
-  const gap = r.gap === null || r.gap === undefined
-    ? '<div class="gap">&ndash;<small>level</small></div>'
-    : `<div class="gap">${esc(r.gap)}<small>level</small></div>`;
-  // Reasons are spelled out for eligible rows, where you need to trust the
-  // verdict before spending an evening on it. They are suppressed in the
-  // eyeball group: there the reasons are near-identical across every row ("no
-  // years stated" every time) and the two that do vary - location and level
-  // gap - are already in the row and the gutter. Repeating them 60 times is
-  // redundancy dressed as information, so the shared reason is stated once in
-  // the group note instead.
-  const why = showWhy && r.reasons.length
-    ? `<div class="why"><ul>${r.reasons.map(x =>
-        `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
-  const link = r.url
-    ? `<a class="open" href="${esc(r.url)}" target="_blank"
-          rel="noopener">Open posting</a>` : '';
+  // There is no gutter any more. It printed the raw level gap - "+0.5 level" -
+  // which was the most prominent element on a row and could not be decoded:
+  // half a level is not something anyone has an intuition for. The chips below
+  // say the same thing in words, so the column went rather than being
+  // translated into a second copy of the same fact.
+  //
+  // Chips also replace the raw reason bullets. Same facts, stated as
+  // consequences: "Wants 2 years - you have 0.9" instead of "requires 2y, has
+  // 0.9y from employment start". The wording comes from eligibility.explain, so
+  // this page and the CLI cannot drift apart.
+  //
+  // They are shown on EVERY row now, not only eligible ones. In the
+  // needs-a-look group they are the whole point of the row: they name which
+  // check could not be read.
+  const chips = (r.checks || []).length
+    ? `<div class="chips">${r.checks.map(c =>
+        `<span class="chip ${c.kind}">${esc(c.text)}</span>`).join('')}</div>`
+    : '';
+  const open = r.url
+    ? `<a class="go" href="${esc(r.url)}" target="_blank"
+          rel="noopener">Open posting</a>`
+    : '<span class="go off">No link given</span>';
   return `<div class="req" data-id="${r.id}">
-    ${gap}
     <div class="who">
       <div class="co">${esc(r.company)}</div>
       <div class="ti">${esc(r.title)}</div>
-      <div class="lo">${esc(r.location) || 'location not stated'}</div>
+      <div class="lo">${esc(r.location) || 'Location not given'}</div>
+      ${chips}
     </div>
     <div class="side">
-      ${showWhy ? '' : `<span class="fit">fit ${r.fit}</span>`}
-      ${link}
-      <button class="mini" data-ref="${r.id}">Who can refer me</button>
-      <button class="mini" data-tailor="${r.id}">Tailor</button>
+      ${open}
+      <button class="mini" data-ref="${r.id}">Find a referral</button>
+      <button class="mini" data-tailor="${r.id}">Tailor my resume</button>
     </div>
-    ${why}
   </div>`;
 }
 
@@ -1400,13 +1493,14 @@ async function gate(){
   v.classList.toggle('has', d.counts.eligible > 0);
   $('#vUnder').innerHTML = under;
 
-  group($('#gEligible'), d.eligible, 'You qualify for these',
-        'Cleared the years bar, the title gap, location and contract type. '
-      + 'The gutter is how many levels above you the title sits.', true);
-  group($('#gEyeball'), d.needs_eyeball, 'Waiting on an eyeball',
-        'These clear the title gap and the location, but the posting never '
-      + 'states a years requirement, so nothing was assumed in either '
-      + 'direction. Open one and judge it yourself.', false);
+  group($('#gEligible'), d.eligible, 'You match these',
+        'Each one asks for no more experience than you have, is close to your '
+      + 'level, and is somewhere you want to work. The tags on each row say '
+      + 'why.', true);
+  group($('#gEyeball'), d.needs_eyeball, 'Need a quick look from you',
+        'These are the right level and the right place, but the posting does '
+      + 'not say how much experience it wants — so nothing was assumed either '
+      + 'way. Thirty seconds on the posting will tell you.', false);
 
   document.querySelectorAll('[data-ref]').forEach(b =>
     b.onclick = () => showRefs(b));

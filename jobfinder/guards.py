@@ -22,6 +22,31 @@ from dataclasses import dataclass, field
 from . import latex
 
 
+#: What each guard is called when a person reads it. `name` is an identifier -
+#: it is stored, compared and tested against - so it stays a slug, and this maps
+#: it for display. It lives here rather than in web.py because the CLI prints
+#: the same results, and two copies of this table is how the web page ends up
+#: calling something "Page count" that `jf tailor` calls "page_count".
+IN_WORDS = {
+    "fabrication": "Nothing invented",
+    "structure":   "Layout intact",
+    "length":      "Fits the page",
+    "page_count":  "Still one page",
+    "ats_text":    "Readable by scanners",
+    "ats_parse":   "Parses like a resume",
+}
+
+
+def in_words(name: str) -> str:
+    """Display name for a guard. Unknown names degrade to the slug, readably.
+
+    A guard added without a line in IN_WORDS must still render, and rendering it
+    as "page count" beats rendering nothing or raising in a results panel.
+    """
+    key = str(name or "").strip()
+    return IN_WORDS.get(key, key.replace("_", " ").strip() or "unnamed check")
+
+
 @dataclass
 class GuardResult:
     name: str
@@ -33,6 +58,11 @@ class GuardResult:
     @property
     def blocked(self) -> bool:
         return self.blocking and not self.passed
+
+    @property
+    def label(self) -> str:
+        """`name` in words, for anything a person reads."""
+        return in_words(self.name)
 
 
 # ── Fabrication ──────────────────────────────────────────────────────────────
