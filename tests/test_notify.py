@@ -193,3 +193,43 @@ class TestInferredEvidenceIsMarked:
         row = conn.execute("SELECT * FROM j").fetchone()
         assert "[model's read]" in notify.format_digest([row], [],
                                                        when="2026-09-29")
+
+
+class TestLongLocationsDoNotEatTheDigest:
+    """Some boards return every city a posting covers. One live row listed 15
+    Delhi-area names at 188 characters - 4.6% of the whole 4096-character
+    message spent on one field, in a digest where only 14 of 29 rows fit."""
+
+    LONG = ("Noida, Delhi, West Delhi, South Delhi, Central Delhi, New Delhi, "
+            "North Delhi, East Delhi, South West Delhi, North East Delhi, "
+            "North West Delhi, Ghaziabad, Greater Noida, Gurgaon, Hyderabad")
+
+    def _row(self, location):
+        return {"company": "VDocs Health", "title": "Founding AI Engineer",
+                "location": location, "url": "https://x/1", "fit_score": 84,
+                "eligibility_reasons": ["requires 0y, has 0.9y"]}
+
+    def test_a_long_location_is_trimmed(self):
+        text = notify.format_digest([self._row(self.LONG)], [],
+                                    when="2026-09-29")
+        line = next(l for l in text.splitlines() if "Noida" in l)
+        assert len(line.strip()) < 60
+        assert "+more" in line
+
+    def test_it_trims_at_a_comma_so_it_reads_as_a_place(self):
+        text = notify.format_digest([self._row(self.LONG)], [],
+                                    when="2026-09-29")
+        line = next(l for l in text.splitlines() if "Noida" in l)
+        # Not mid-word: "South Del +more" would be worse than one city fewer.
+        assert "Del +more" not in line
+
+    def test_a_short_location_is_untouched(self):
+        text = notify.format_digest([self._row("Bengaluru, India")], [],
+                                    when="2026-09-29")
+        assert "Bengaluru, India | fit 84" in text
+        assert "+more" not in text
+
+    def test_a_missing_location_is_not_invented(self):
+        text = notify.format_digest([self._row("")], [], when="2026-09-29")
+        assert "+more" not in text
+        assert "fit 84" in text

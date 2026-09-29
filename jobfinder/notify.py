@@ -39,6 +39,13 @@ TIMEOUT = 15
 # explain a bucket in a glance; the full text is in `jf eligible`.
 REASON_CHARS = 110
 
+#: Locations are truncated in the digest. Some boards return every city a
+#: posting covers: one live row listed 15 Delhi-area names at 188 characters,
+#: which is 4.6% of the whole 4096-character message spent on one field. The
+#: first city is what a person needs to decide whether to read on; the rest is
+#: on the posting.
+LOCATION_CHARS = 44
+
 FOOTER = "Full list: jf eligible"
 
 # An empty digest is the *normal* case, not an error. If a quiet day reads like
@@ -97,6 +104,18 @@ def _reasons(row) -> str:
     return joined
 
 
+def _short_location(row) -> str:
+    """The location, trimmed at a comma so a truncation reads as a place."""
+    location = _text(row, "location")
+    if len(location) <= LOCATION_CHARS:
+        return location
+    head = location[:LOCATION_CHARS]
+    cut = head.rfind(",")
+    if cut > LOCATION_CHARS // 2:
+        head = head[:cut]
+    return head.rstrip(" ,") + " +more"
+
+
 def _fit(row) -> str:
     score = _value(row, "fit_score")
     if isinstance(score, bool) or not isinstance(score, (int, float)):
@@ -118,7 +137,7 @@ def _eligible_block(index: int, row) -> str:
         _reason_list(row)) else ""
     lines = [f"{index}. {company} - {title}{mark}"]
 
-    meta = [part for part in (_text(row, "location"), _fit(row)) if part]
+    meta = [part for part in (_short_location(row), _fit(row)) if part]
     if meta:
         lines.append(f"   {' | '.join(meta)}")
 
