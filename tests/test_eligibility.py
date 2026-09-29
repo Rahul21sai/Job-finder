@@ -278,3 +278,74 @@ class TestDurationSpansAreNotLevels:
         got = assess(Job(), Prof(), Cfg(), today="2026-09-27")
         assert got.bucket == "eligible", got.reasons
         assert got.target_level == 1.5
+
+
+class TestTheRealConfigShape:
+    """Every other test here passes a Cfg class. Production passes a dict.
+
+    `config.ELIGIBILITY` is a dict and this module read it with `getattr`, so
+    every production read silently returned the default while the tests - which
+    hold an object with the attributes - saw correct values. The damage ran one
+    way: years_experience_start read as None made candidate YOE 0.0 for every
+    assessment, so every requisition asking for a year or more was rejected with
+    "has 0.0y", and the graduation basis that makes Amazon's "1+ years"
+    reachable collapsed to the same 0.0.
+
+    These use the real object from config, not a fixture. That is the only way
+    this class of bug is visible.
+    """
+
+    def test_candidate_yoe_is_nonzero_with_the_shipped_config(self):
+        from jobfinder import config
+        from jobfinder.eligibility import _candidate_yoe
+        got = _candidate_yoe(config.ELIGIBILITY, "2026-09-29")
+        assert got > 0.5, f"shipped config yields {got}y - the config read is broken"
+
+    def test_both_config_shapes_agree(self):
+        from jobfinder import config
+        from jobfinder.eligibility import _candidate_yoe
+
+        class AsObject:
+            years_experience_start = config.ELIGIBILITY["years_experience_start"]
+            graduation_year = config.ELIGIBILITY["graduation_year"]
+
+        for basis in (False, True):
+            assert (_candidate_yoe(config.ELIGIBILITY, "2026-09-29", basis)
+                    == _candidate_yoe(AsObject(), "2026-09-29", basis))
+
+    def test_graduation_basis_is_ahead_of_employment_basis(self):
+        """The point of two bases: Amazon counts from graduation so its bar
+        clears earlier. Equal values mean the dual basis is not working."""
+        from jobfinder import config
+        from jobfinder.eligibility import _candidate_yoe
+        strict = _candidate_yoe(config.ELIGIBILITY, "2026-09-29", False)
+        grad = _candidate_yoe(config.ELIGIBILITY, "2026-09-29", True)
+        assert grad > strict
+
+    def test_a_one_year_requirement_is_not_falsely_rejected(self):
+        """Amazon's exact wording, against the shipped config."""
+        from jobfinder import config
+        from jobfinder.eligibility import assess
+        from jobfinder.profile import load_profile
+
+        class Job:
+            title = "Software Development Engineer"
+            description = ("1+ years of non-internship professional software "
+                           "development experience")
+            location = "Bengaluru, India"
+
+        got = assess(Job(), load_profile(), config.ELIGIBILITY,
+                     today="2026-09-29", counts_from_graduation=True)
+        assert got.bucket == "eligible", got.reasons
+
+    def test_setting_reads_both_shapes(self):
+        from jobfinder.eligibility import setting
+
+        class Obj:
+            allow_ftc = True
+
+        assert setting({"allow_ftc": True}, "allow_ftc", False) is True
+        assert setting(Obj(), "allow_ftc", False) is True
+        assert setting({}, "allow_ftc", False) is False
+        assert setting(object(), "allow_ftc", False) is False
+        assert setting({"max_level_gap": None}, "max_level_gap", 1.0) == 1.0

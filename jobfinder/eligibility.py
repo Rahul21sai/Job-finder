@@ -37,6 +37,8 @@ Every requisition lands in exactly one of `eligible`, `needs_eyeball` or
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -298,6 +300,28 @@ def _parse_date(value) -> date | None:
         return None
 
 
+def setting(cfg, name: str, default=None):
+    """Read `name` off a config that may be a mapping or an object.
+
+    Load-bearing, not defensive politeness. `config.ELIGIBILITY` is a **dict**,
+    while every test in this module passes a `Cfg` class with attributes. A bare
+    `getattr` therefore returned the default for every production read, and the
+    tests could never see it because their fixture had the attributes.
+
+    The damage was silent and one-directional: `years_experience_start` read as
+    None made `_candidate_yoe` return 0.0 for every assessment, so every
+    requisition asking for one or more years was rejected with "has 0.0y", and
+    the graduation basis - the entire reason Amazon's "1+ years" is reachable -
+    collapsed to the same 0.0. False rejections, which this module's own
+    comments call the expensive direction, across the whole corpus.
+    """
+    if isinstance(cfg, Mapping):
+        value = cfg.get(name, default)
+    else:
+        value = getattr(cfg, name, default)
+    return default if value is None else value
+
+
 def _candidate_yoe(cfg, today=None, from_graduation: bool = False) -> float:
     """Years of experience as of `today`, on the requested counting basis.
 
@@ -313,7 +337,7 @@ def _candidate_yoe(cfg, today=None, from_graduation: bool = False) -> float:
     end = _parse_date(today) or date.today()
     start = None
     if from_graduation:
-        year = getattr(cfg, "graduation_year", None)
+        year = setting(cfg, "graduation_year")
         if year:
             try:
                 start = date(int(year), 6, 1)
@@ -322,7 +346,7 @@ def _candidate_yoe(cfg, today=None, from_graduation: bool = False) -> float:
     if start is None:
         # Also the fallback when a graduation basis was asked for but no
         # graduation year is configured: a stricter count, never a looser one.
-        start = _parse_date(getattr(cfg, "years_experience_start", None))
+        start = _parse_date(setting(cfg, "years_experience_start"))
     if start is None:
         return 0.0
     return max(0.0, (end - start).days / _DAYS_PER_YEAR)
@@ -408,7 +432,7 @@ def _band_verdict(band: str, candidate_yoe: float) -> str:
 def _location_ok(job, profile) -> tuple[bool, str]:
     """(eligible, reason). India, or remote with no region restriction."""
     location = _normalise(getattr(job, "location", "") or "").lower()
-    places = [p for p in getattr(profile, "locations", None) or []
+    places = [p for p in setting(profile, "locations", []) or []
               if (p or "").strip().lower() != "remote"]
     if not location:
         # A missing location is not a rejection — Workday list payloads often
@@ -456,9 +480,9 @@ def assess(job, profile, cfg, *, today=None, classify=None,
     title = getattr(job, "title", "") or ""
     description = getattr(job, "description", "") or ""
 
-    current_level = float(getattr(cfg, "current_title_level", 1.0) or 1.0)
-    max_gap = float(getattr(cfg, "max_level_gap", 1.0) or 1.0)
-    allow_ftc = bool(getattr(cfg, "allow_ftc", False))
+    current_level = float(setting(cfg, "current_title_level", 1.0) or 1.0)
+    max_gap = float(setting(cfg, "max_level_gap", 1.0) or 1.0)
+    allow_ftc = bool(setting(cfg, "allow_ftc", False))
 
     # -- fixed term -----------------------------------------------------------
     ftc = is_fixed_term(title, description)
