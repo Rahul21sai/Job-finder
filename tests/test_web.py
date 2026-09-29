@@ -36,6 +36,13 @@ def client(monkeypatch, tmp_path, master_tex):
     master = tmp_path / "master.tex"
     master.write_text(master_tex, encoding="utf-8")
     monkeypatch.setattr(config, "DEFAULT_MASTER_TEX", str(master))
+    # Pin the provider as well as the key. config.DEFAULT_PROVIDER comes from
+    # JF_PROVIDER, which is set in the gitignored .env - so on the dev machine it
+    # is "ica" and on a clean checkout it falls back to "anthropic". Stubbing
+    # only ICA_API_KEY made this suite pass here and fail for anyone who cloned
+    # the repo, which is the worst shape a test failure can take. test_cli.py
+    # already pins it this way.
+    monkeypatch.setattr(config, "DEFAULT_PROVIDER", "ica")
     monkeypatch.setenv("ICA_API_KEY", "stub-key")
 
     state = {"tailored": make_tailored(master_tex)}
