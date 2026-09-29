@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 
+from . import eligibility
+
 API_ROOT = "https://api.telegram.org"
 
 # Telegram rejects a sendMessage body longer than this. It is a hard protocol
@@ -69,21 +71,26 @@ def _text(row, key, default="") -> str:
     return default if value is None else str(value).strip()
 
 
-def _reasons(row) -> str:
-    """Flatten eligibility_reasons, which may be a list or a JSON string."""
+def _reason_list(row) -> list[str]:
+    """eligibility_reasons as a list, whether stored as one or as JSON."""
     value = _value(row, "eligibility_reasons")
     if isinstance(value, (list, tuple)):
-        parts = [str(item).strip() for item in value]
-    else:
-        text = str(value or "").strip()
-        parts = [text] if text else []
-        if text.startswith("[") and text.endswith("]"):
-            try:
-                loaded = json.loads(text)
-            except ValueError:
-                loaded = None
-            if isinstance(loaded, list):
-                parts = [str(item).strip() for item in loaded]
+        return [str(item).strip() for item in value]
+    text = str(value or "").strip()
+    parts = [text] if text else []
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            loaded = json.loads(text)
+        except ValueError:
+            loaded = None
+        if isinstance(loaded, list):
+            parts = [str(item).strip() for item in loaded]
+    return parts
+
+
+def _reasons(row) -> str:
+    """The same reasons, joined and truncated for one digest line."""
+    parts = _reason_list(row)
     joined = "; ".join(part for part in parts if part)
     if len(joined) > REASON_CHARS:
         joined = joined[: REASON_CHARS - 1].rstrip() + "."
@@ -101,7 +108,15 @@ def _fit(row) -> str:
 def _eligible_block(index: int, row) -> str:
     company = _text(row, "company") or "?"
     title = _text(row, "title") or "?"
-    lines = [f"{index}. {company} - {title}"]
+    # A verdict whose years evidence came from the model rather than from the
+    # posting is marked. Both kinds are legitimately eligible, but they are not
+    # equally strong, and the difference belongs where the verdict is read
+    # rather than buried in the reason text. On the first live run 8 of 29
+    # eligible rested on inference, and all 8 were postings that listed
+    # "experience with X" as a skill while stating no years at all.
+    mark = " [model's read]" if eligibility.rests_on_inference(
+        _reason_list(row)) else ""
+    lines = [f"{index}. {company} - {title}{mark}"]
 
     meta = [part for part in (_text(row, "location"), _fit(row)) if part]
     if meta:

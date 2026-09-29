@@ -231,6 +231,26 @@ _SENIORITY_SIGNALS = (
 )
 
 
+#: Marker the classifier's own reason line carries. Reading it back is how a
+#: caller distinguishes evidence the posting STATED from evidence the model
+#: INFERRED, without a second field that could disagree with the reason text.
+CLASSIFIER_REASON_MARKER = "classifier band"
+
+
+def rests_on_inference(reasons) -> bool:
+    """Whether a verdict's years evidence came from the model, not the posting.
+
+    Both kinds can reach `eligible` - that is the design, and Step 2 exists
+    precisely to answer postings that state no number. But they are not equally
+    strong, and the difference has to be visible where the verdict is read.
+    Measured on the first live classification run: of 29 eligible, 21 rested on
+    a stated requirement and 8 on the model's read - and every one of those 8
+    was a posting listing "experience with X" as a skill while stating no years
+    at all. One of them was a presales role.
+    """
+    return any(CLASSIFIER_REASON_MARKER in str(r) for r in reasons or ())
+
+
 def mentions_seniority(block: str) -> bool:
     """Whether the block says anything a years classifier could read.
 

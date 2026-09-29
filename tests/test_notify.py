@@ -149,3 +149,47 @@ def test_latency_table_shows_a_bucket_the_store_did_not_return():
     text = report.latency_table([{"bucket": "silence", "n": 3}])
     assert "knockout" in text
     assert "human" in text
+
+
+class TestInferredEvidenceIsMarked:
+    """A verdict resting on the model's read is not as strong as one resting on
+    a stated requirement. Both are legitimately eligible - Step 2 exists to
+    answer postings that state no number - but on the first live run 8 of 29
+    rested on inference and every one was a posting listing "experience with X"
+    as a skill while stating no years at all. One was a presales role."""
+
+    STATED = {"company": "Databricks", "title": "AI Engineer",
+              "location": "Remote - India", "url": "https://x/1",
+              "fit_score": 94,
+              "eligibility_reasons": ["requires 0y, has 0.9y from employment "
+                                      "start", "location matches"]}
+    INFERRED = {"company": "VDocs Health", "title": "Founding AI Engineer",
+                "location": "Noida", "url": "https://x/2", "fit_score": 85,
+                "eligibility_reasons": ["classifier band ZERO_TO_TWO against "
+                                        "0.9y from employment start"]}
+
+    def test_only_the_inferred_row_is_marked(self):
+        text = notify.format_digest([self.STATED, self.INFERRED], [],
+                                    when="2026-09-29")
+        assert "Founding AI Engineer [model's read]" in text
+        before = text.split("Founding AI Engineer")[0]
+        assert "model's read" not in before
+
+    def test_a_stated_row_carries_no_marker(self):
+        text = notify.format_digest([self.STATED], [], when="2026-09-29")
+        assert "model's read" not in text
+
+    def test_it_survives_a_sqlite_row(self):
+        """Rows arrive as sqlite3.Row with reasons stored as a JSON string."""
+        import json
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE j (company TEXT, title TEXT, location TEXT, "
+                     "url TEXT, fit_score REAL, eligibility_reasons TEXT)")
+        conn.execute("INSERT INTO j VALUES (?,?,?,?,?,?)",
+                     ("VDocs", "Founding AI Engineer", "Noida", "", 85.0,
+                      json.dumps(["classifier band ZERO_TO_TWO against 0.9y"])))
+        row = conn.execute("SELECT * FROM j").fetchone()
+        assert "[model's read]" in notify.format_digest([row], [],
+                                                       when="2026-09-29")

@@ -88,6 +88,9 @@ def api_gate(limit: int = 60):
                 "fit": round(row["fit_score"] or 0),
                 "status": row["status"], "reasons": why,
                 "gap": _gap_from(why),
+                # Whether the years evidence came from the posting or from the
+                # model. Both reach `eligible`; they are not equally strong.
+                "inferred": eligibility.rests_on_inference(why),
             })
         return out
 

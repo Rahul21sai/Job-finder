@@ -647,12 +647,25 @@ def cmd_eligible(args) -> int:
             print()
         return 0
 
-    print(f"\n  {len(rows)} in '{args.bucket}'\n")
+    def why_of(row):
+        return json.loads(row["eligibility_reasons"] or "[]")
+
+    inferred = sum(1 for r in rows if eligibility.rests_on_inference(why_of(r)))
+    print(f"\n  {len(rows)} in '{args.bucket}'")
+    if inferred and args.bucket == "eligible":
+        # Both kinds are legitimately eligible — Step 2 exists to answer
+        # postings that state no number — but they are not equally strong, and a
+        # list of 29 hides that 8 rest on a model's read unless it is said.
+        print(f"  {len(rows) - inferred} rest on a requirement the posting "
+              f"states; {inferred} on the model's read, marked *")
+    print()
     report.table(
         [{"id": r["id"], "fit": f"{r['fit_score'] or 0:.0f}",
-          "company": r["company"], "title": r["title"],
+          "company": r["company"],
+          "title": ("* " if eligibility.rests_on_inference(why_of(r)) else "")
+                   + r["title"],
           "loc": r["location"] or "",
-          "why": "; ".join(json.loads(r["eligibility_reasons"] or "[]"))[:60]}
+          "why": "; ".join(why_of(r))[:60]}
          for r in rows],
         [("id", "ID", 5), ("fit", "FIT", 4), ("company", "COMPANY", 18),
          ("title", "TITLE", 0), ("loc", "LOCATION", 18), ("why", "WHY", 60)])
