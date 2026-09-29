@@ -3,6 +3,7 @@
 
   jf doctor                        check the environment
   jf find                          search configured sources, score, gate, store
+  jf daily [--send]                the whole morning, unattended: scan+gate+push
   jf eligible                      requisitions you actually qualify for
   jf digest [--send]               the daily brief, optionally to Telegram
   jf referrals <job-id>            named humans tied to that requisition
@@ -22,6 +23,7 @@ import json
 import sys
 from datetime import date
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -344,14 +346,32 @@ def cmd_tailor(args) -> int:
 
 
 # ── find ─────────────────────────────────────────────────────────────────────
-def cmd_find(args) -> int:
-    profile = load_profile(args.resume, args.author)
-    print(f"\n> Searching for {len(profile.target_titles)} target titles "
-          f"near {', '.join(profile.locations[:3])}")
+class Sweep(NamedTuple):
+    """The outcome of one sweep. `postings` is deduped and fit-sorted."""
+    postings: list
+    notes: list
+    new_count: int
+    buckets: dict
+
+
+def _sweep(profile, *, classify=True, fetch_jds=True, verbose=True) -> Sweep:
+    """Fetch every source, score, dedupe, store, gate, then persist the verdicts.
+
+    Extracted from cmd_find so `jf daily` runs *this* sweep rather than a second
+    implementation of it. Two sweeps would drift, and the one that drifted would
+    be the unattended one nobody is watching.
+
+    Printing lives here too, because every line of it is equally useful in both
+    callers — the per-source notes are the only record of a board that died.
+    """
+    if verbose:
+        print(f"\n> Searching for {len(profile.target_titles)} target titles "
+              f"near {', '.join(profile.locations[:3])}")
 
     postings, notes = run_sources(profile, config)
-    for note in notes:
-        print(f"  {note}")
+    if verbose:
+        for note in notes:
+            print(f"  {note}")
 
     postings = [p for p in postings if p.title and p.company]
     for posting in postings:
@@ -362,45 +382,75 @@ def cmd_find(args) -> int:
     deduped = dedupe(postings)
     deduped.sort(key=lambda p: -(p.fit_score or 0))
 
-    print(f"\n  {len(postings)} fetched, {len(deduped)} unique after dedup")
+    if verbose:
+        print(f"\n  {len(postings)} fetched, {len(deduped)} unique after dedup")
 
     new_count = 0
     with store.session() as conn:
         for posting in deduped:
             _, is_new = store.upsert_job(conn, posting)
             new_count += int(is_new)
-    print(f"  {new_count} new, {len(deduped) - new_count} already known")
+    if verbose:
+        print(f"  {new_count} new, {len(deduped) - new_count} already known")
 
     # ── the gate ────────────────────────────────────────────────────────────
     # Requisition scarcity at this level is the binding constraint, not the size
     # of the sweep. Fit score ranks; the gate decides what is actually reachable.
-    classify, classify_note = _build_classifier()
-    if classify is None and not args.no_classify:
+    classifier, classify_note = _build_classifier()
+    if classifier is None and classify and verbose:
         print(f"  gate: no classifier — {classify_note}")
         print("        rows with no stated years will land in needs_eyeball")
     buckets = _gate(deduped, profile,
-                    classify=None if args.no_classify else classify,
-                    fetch_jds=not args.no_fetch_jds)
+                    classify=classifier if classify else None,
+                    fetch_jds=fetch_jds, verbose=verbose)
 
+    # Persisted *before* anyone is notified, so a failed send loses nothing.
     with store.session() as conn:
         for bucket, entries in buckets.items():
             for posting, verdict in entries:
                 row = conn.execute(
-                    "SELECT id FROM jobs WHERE fingerprint = ?",
-                    (posting.fingerprint,)).fetchone()
+                    "SELECT id, eligibility, assessed_at FROM jobs "
+                    "WHERE fingerprint = ?", (posting.fingerprint,)).fetchone()
                 if row is None:
                     continue
                 # Re-upsert so a description fetched by the gate is not lost.
                 if (posting.description or "").strip():
                     store.upsert_job(conn, posting)
+                # An unchanged verdict is deliberately NOT rewritten.
+                #
+                # set_eligibility stamps assessed_at on every call, and
+                # store.newly_eligible reads that stamp to decide what is news.
+                # Re-stamping a verdict that did not change would make every
+                # eligible requisition "new" again every single morning, which is
+                # the one failure mode `jf daily` exists to prevent. So the stamp
+                # tracks when the *bucket* was reached, exactly as
+                # set_eligibility's docstring describes.
+                #
+                # The cost is that the reason strings freeze while the bucket
+                # holds - they embed a computed years-of-experience figure that
+                # drifts with the calendar. That is the right trade: the bucket is
+                # the verdict and the reasons only explain it, so a bucket that
+                # has not moved is not news no matter how the explanation is
+                # worded. A changed bucket rewrites both.
+                if row["eligibility"] == bucket and row["assessed_at"]:
+                    continue
                 store.set_eligibility(conn, row["id"], bucket, verdict.reasons)
 
-    n_elig = len(buckets["eligible"])
-    n_eye = len(buckets["needs_eyeball"])
-    print(f"  gate: {n_elig} eligible, {n_eye} needs-eyeball, "
-          f"{len(buckets['rejected'])} rejected\n")
+    if verbose:
+        print(f"  gate: {len(buckets['eligible'])} eligible, "
+              f"{len(buckets['needs_eyeball'])} needs-eyeball, "
+              f"{len(buckets['rejected'])} rejected\n")
 
-    if n_elig or n_eye:
+    return Sweep(deduped, notes, new_count, buckets)
+
+
+def cmd_find(args) -> int:
+    profile = load_profile(args.resume, args.author)
+    sweep = _sweep(profile, classify=not args.no_classify,
+                   fetch_jds=not args.no_fetch_jds)
+    deduped, buckets = sweep.postings, sweep.buckets
+
+    if buckets["eligible"] or buckets["needs_eyeball"]:
         print("  next: python jf.py eligible     (or `jf digest`)\n")
 
     shown = [p for p in deduped if (p.fit_score or 0) >= args.min_score]
@@ -483,6 +533,179 @@ def cmd_digest(args) -> int:
     ok = notify.send(text, config)
     print("  sent\n" if ok else "  send failed — digest printed above\n")
     return 0 if ok else 1
+
+
+# ── daily ────────────────────────────────────────────────────────────────────
+# The whole morning in one command, safe to run with nobody watching: sweep,
+# gate, persist, push. This is the piece that makes the rest of the tool useful,
+# because an eligible requisition is a rare event and postings close fast — the
+# brief has to land on a phone at a fixed time whether or not anyone opened the
+# tool. The engine runs on a Windows laptop, so a shut lid is the normal failure
+# mode, which is why tools/install-schedule.ps1 sets -StartWhenAvailable.
+
+DAILY_LOG = "daily.log"
+DAILY_STATE = "daily_state.json"
+
+# Before any brief has been delivered, everything currently eligible is news.
+EPOCH = "1970-01-01T00:00:00+00:00"
+
+# needs_eyeball is a prompt to spend two minutes reading, not a queue to work
+# through, so the read is capped well below anything format_digest would print.
+EYEBALL_LIMIT = 300
+
+
+def _daily_dir() -> Path:
+    """Where the daily run keeps its log and its cursor.
+
+    Derived from DB_PATH rather than DATA_DIR because both files are only
+    meaningful relative to the database they describe: point the tool at a
+    different database and it must not inherit that one's watermark.
+    """
+    return Path(config.DB_PATH).resolve().parent
+
+
+def _daily_log(line: str) -> None:
+    """Append one timestamped line to data/daily.log. Never raises.
+
+    This is the only trace an unattended 08:00 run leaves behind, so a locked
+    file or an unwritable directory must not be the thing that turns a good scan
+    into a failed one.
+    """
+    try:
+        path = _daily_dir() / DAILY_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{store.now()}  {line}\n")
+    except OSError:
+        pass
+
+
+def _read_cursor() -> str:
+    """The timestamp of the last *delivered* brief.
+
+    A missing, empty or corrupt file reads as "never delivered". Erring that way
+    costs one over-full digest; erring the other way costs a requisition.
+    """
+    try:
+        raw = (_daily_dir() / DAILY_STATE).read_text(encoding="utf-8")
+        stamp = str(json.loads(raw).get("last_delivered") or "").strip()
+        return stamp or EPOCH
+    except (OSError, ValueError, AttributeError, TypeError):
+        return EPOCH
+
+
+def _write_cursor(stamp: str) -> bool:
+    """Advance the watermark. Only ever called after a brief was *delivered*.
+
+    Tying it to delivery rather than to the run is the whole point: if the push
+    failed, those requisitions are still unseen and must appear in the next
+    brief. A cursor advanced on every run would silently eat the one alert that
+    mattered on the morning the network was down.
+    """
+    try:
+        path = _daily_dir() / DAILY_STATE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"last_delivered": stamp}, indent=2) + "\n",
+                        encoding="utf-8")
+        return True
+    except OSError as exc:
+        print(f"  warning: could not record the last-run timestamp ({exc}).")
+        print("  the next brief will repeat today's rows rather than lose them.")
+        return False
+
+
+def cmd_daily(args) -> int:
+    """Scan, gate, persist, then push the brief.
+
+    Exit codes are the scheduler's only input, so there are exactly two:
+    0 means the morning completed, 1 means something in it did not. A send
+    failure is a 1 — the brief did not arrive — but the printed and logged lines
+    keep scan and send outcomes separate, because the scan's verdicts are
+    already persisted by then and there is nothing to re-run.
+
+    Nothing here raises. A dead source, an absent API key, a failed send: each
+    is a line in data/daily.log and an exit code, not a traceback in Task
+    Scheduler's history where no one will ever read it.
+    """
+    when = date.today().isoformat()
+    print(f"\n> daily brief — {when}")
+    exit_code = 0
+    scan = "ok"
+    fetched = new_count = 0
+
+    try:
+        profile = load_profile(args.resume, args.author)
+        sweep = _sweep(profile, classify=not args.no_classify,
+                       fetch_jds=not args.no_fetch_jds)
+        fetched, new_count = len(sweep.postings), sweep.new_count
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:          # noqa: BLE001 - see the docstring
+        scan = f"failed:{type(exc).__name__}"
+        print(f"\n  SCAN FAILED: {type(exc).__name__}: {exc}")
+        print("  continuing to the brief anyway — yesterday's verdicts are "
+              "still stored,\n  and a requisition found yesterday is still open "
+              "this morning.")
+        exit_code = 1
+
+    # ── the brief ───────────────────────────────────────────────────────────
+    # Only what became eligible since the last delivered brief. A digest that
+    # re-lists the same rows every morning trains the reader to ignore it, and
+    # then it fails on the day that matters.
+    since = _read_cursor()
+    try:
+        with store.session() as conn:
+            eligible = [dict(row) for row in store.newly_eligible(conn, since)]
+            eyeball = [dict(row) for row in store.list_by_eligibility(
+                conn, "needs_eyeball", EYEBALL_LIMIT)]
+        # Read *after* the rows, so nothing assessed by this run's own gate is
+        # excluded from this morning's brief and then never shown again.
+        cursor = store.now()
+        eyeball = [row for row in eyeball
+                   if str(row.get("assessed_at") or "") > since]
+        text = notify.format_digest(eligible, eyeball, when=when)
+    except Exception as exc:          # noqa: BLE001 - no brief, nothing to send
+        print(f"\n  BRIEF FAILED: {type(exc).__name__}: {exc}")
+        print(f"  the scan itself reported '{scan}'; read it with "
+              f"`python jf.py eligible`.\n")
+        _daily_log(f"scan={scan} brief=failed:{type(exc).__name__} "
+                   f"send=skipped exit=1")
+        return 1
+
+    print()
+    print(text)
+    print()
+
+    # ── delivery ────────────────────────────────────────────────────────────
+    if not args.send:
+        send = "skipped"
+        print("  (not sent — add --send)")
+    elif not notify.configured(config):
+        send = "unconfigured"
+        exit_code = 1
+        print("  NOT SENT: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set "
+              "in .env.\n"
+              "  Message @BotFather to create a bot, then read the chat id from\n"
+              "  https://api.telegram.org/bot<token>/getUpdates")
+    elif notify.send(text, config):
+        send = "ok"
+        print("  sent")
+        _write_cursor(cursor)
+    else:
+        send = "failed"
+        exit_code = 1
+        print("  SEND FAILED — nothing was lost. Every verdict above is already "
+              "in the\n  database, and these rows stay unseen until a brief "
+              "actually arrives, so\n  the next run lists them again rather "
+              "than skipping them.")
+
+    print(f"\n  scan {scan} · {fetched} fetched, {new_count} new · "
+          f"{len(eligible)} newly eligible, {len(eyeball)} to eyeball · "
+          f"send {send}\n")
+    _daily_log(f"scan={scan} fetched={fetched} new={new_count} "
+               f"eligible={len(eligible)} eyeball={len(eyeball)} "
+               f"send={send} since={since} exit={exit_code}")
+    return exit_code
 
 
 def cmd_referrals(args) -> int:
@@ -890,6 +1113,19 @@ def build_parser() -> argparse.ArgumentParser:
                       help="do not fetch descriptions for gate candidates "
                            "(faster, but almost nothing can reach 'eligible')")
     find.set_defaults(func=cmd_find)
+
+    daily = subparsers.add_parser(
+        "daily", help="scan, gate, persist and push the brief — unattended")
+    add_common(daily)
+    daily.add_argument("--send", action="store_true",
+                       help="push the brief to Telegram. Without it, print "
+                            "only — and the newly-eligible watermark is left "
+                            "alone, so a dry run cannot eat tomorrow's alert.")
+    daily.add_argument("--no-classify", action="store_true",
+                       help="skip the LLM band classifier")
+    daily.add_argument("--no-fetch-jds", action="store_true",
+                       help="do not fetch descriptions for gate candidates")
+    daily.set_defaults(func=cmd_daily)
 
     eligible = subparsers.add_parser(
         "eligible", help="requisitions you actually qualify for")

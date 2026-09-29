@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import jf
-from jobfinder import compiler, config, latex, llm, store
+from jobfinder import compiler, config, latex, llm, notify, store
 
 from .pdfbuild import write_pdf
 from .test_pipeline_stub import CANNED_KEYWORDS, JD, make_tailored
@@ -327,6 +327,170 @@ class TestFindAndBoards:
         assert jf.main(["boards", "--kind", "greenhouse",
                         "--token", "nope"]) == 0
         assert "FAIL" in capsys.readouterr().out
+
+
+class TestDailyCommand:
+    """`jf daily` — the unattended morning run.
+
+    The sweep is stubbed at run_sources, which is the whole fetch layer: that
+    keeps scoring, dedup, upsert, the gate and the persistence path real while
+    the autouse socket fixture stays satisfied.
+    """
+
+    @staticmethod
+    def _sources(monkeypatch, postings=None, notes=None):
+        found = list(postings if postings is not None else _fixture_jobs())
+        monkeypatch.setattr(
+            jf, "run_sources",
+            lambda profile, cfg, verbose=True: (found, list(notes or [])))
+
+    @staticmethod
+    def _telegram(monkeypatch, ok=True):
+        """A configured bot whose send() reports `ok`. notify.send never raises
+        by contract, so a failure is a False return, not an exception."""
+        monkeypatch.setattr(notify, "configured", lambda cfg: True)
+        monkeypatch.setattr(notify, "send", lambda text, cfg: ok)
+
+    @staticmethod
+    def _state(cli):
+        return cli["tmp"] / "daily_state.json"
+
+    def test_no_sources_configured_exits_zero_and_says_so(self, cli, monkeypatch,
+                                                          capsys):
+        """Nothing configured is a quiet morning, not a failure. 0 eligible is
+        the normal case here — Visa India had 1 of 45 — so it has to read as a
+        calm report or it trains him to ignore the message."""
+        self._sources(monkeypatch, postings=[],
+                      notes=["greenhouse: no boards configured"])
+        assert jf.main(["daily", "--resume", cli["master"]]) == 0
+        printed = capsys.readouterr().out
+        assert "no boards configured" in printed
+        assert "0 eligible, 0 to eyeball" in printed
+        assert "the board was quiet" in printed
+        assert "FAIL" not in printed and "Traceback" not in printed
+
+    def test_scan_gate_and_persist_all_happen(self, cli, monkeypatch, capsys):
+        self._sources(monkeypatch)
+        assert jf.main(["daily", "--resume", cli["master"]]) == 0
+        with store.session(config.DB_PATH) as conn:
+            assert len(store.list_jobs(conn)) == 2
+            assert len(store.list_by_eligibility(conn, "eligible")) == 1
+            assert len(store.list_by_eligibility(conn, "rejected")) == 1
+        printed = capsys.readouterr().out
+        assert "Acme - Software Engineer, Backend" in printed
+        assert "Staff Engineer" not in printed
+        assert "(not sent — add --send)" in printed
+
+    def test_without_send_the_watermark_is_untouched(self, cli, monkeypatch):
+        """A dry run at 10pm must not eat tomorrow's alert."""
+        self._sources(monkeypatch)
+        assert jf.main(["daily", "--resume", cli["master"]]) == 0
+        assert not self._state(cli).exists()
+
+    def test_since_suppresses_a_repeat(self, cli, monkeypatch, capsys):
+        """The point of the whole exercise: a digest that re-lists the same rows
+        every morning gets ignored, and then it fails on the day that matters."""
+        self._sources(monkeypatch)
+        self._telegram(monkeypatch, ok=True)
+
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 0
+        first = capsys.readouterr().out
+        assert "Software Engineer, Backend" in first
+        assert "1 eligible" in first
+        assert self._state(cli).exists()
+
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 0
+        second = capsys.readouterr().out
+        assert "0 eligible, 0 to eyeball" in second
+        assert "Software Engineer, Backend" not in second
+        # Still eligible in the database — suppressed from the brief, not
+        # dropped from the tool.
+        with store.session(config.DB_PATH) as conn:
+            assert len(store.list_by_eligibility(conn, "eligible")) == 1
+
+    def test_send_failure_exits_one_without_losing_the_scan(self, cli,
+                                                            monkeypatch,
+                                                            capsys):
+        self._sources(monkeypatch)
+        self._telegram(monkeypatch, ok=False)
+
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 1
+        printed = capsys.readouterr().out
+        assert "SEND FAILED" in printed
+        assert "scan ok" in printed
+        # The scan's verdicts are persisted before anything is sent.
+        with store.session(config.DB_PATH) as conn:
+            assert len(store.list_by_eligibility(conn, "eligible")) == 1
+        # And the watermark did not move, so the undelivered req is still news.
+        assert not self._state(cli).exists()
+
+    def test_an_undelivered_requisition_is_retried_next_run(self, cli,
+                                                            monkeypatch,
+                                                            capsys):
+        self._sources(monkeypatch)
+        self._telegram(monkeypatch, ok=False)
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 1
+        capsys.readouterr()
+
+        self._telegram(monkeypatch, ok=True)
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 0
+        printed = capsys.readouterr().out
+        assert "Software Engineer, Backend" in printed, \
+            "a req that never reached the phone must appear in the next brief"
+
+    def test_missing_telegram_config_exits_one(self, cli, monkeypatch, capsys):
+        self._sources(monkeypatch)
+        monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "")
+        monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "")
+        assert jf.main(["daily", "--resume", cli["master"], "--send"]) == 1
+        printed = capsys.readouterr().out
+        assert "TELEGRAM_BOT_TOKEN" in printed
+        assert "BotFather" in printed
+
+    def test_a_dead_sweep_is_a_line_not_a_traceback(self, cli, monkeypatch,
+                                                    capsys):
+        """Task Scheduler's history is not a place to read a stack trace, and
+        yesterday's verdicts are still worth briefing on."""
+        def boom(profile, cfg, verbose=True):
+            raise RuntimeError("every source timed out")
+        monkeypatch.setattr(jf, "run_sources", boom)
+
+        code = jf.main(["daily", "--resume", cli["master"]])
+        printed = capsys.readouterr().out
+        assert code == 1
+        assert "SCAN FAILED" in printed
+        assert "every source timed out" in printed
+        assert "Traceback" not in printed
+        assert "Req Radar" in printed, "the brief must still be produced"
+
+    def test_a_corrupt_watermark_reads_as_never_delivered(self, cli,
+                                                          monkeypatch, capsys):
+        """Erring this way costs one over-full digest. Erring the other way
+        costs a requisition."""
+        self._state(cli).write_text("{not json", encoding="utf-8")
+        self._sources(monkeypatch)
+        assert jf.main(["daily", "--resume", cli["master"]]) == 0
+        assert "1 eligible" in capsys.readouterr().out
+
+    def test_appends_a_timestamped_line_to_the_log(self, cli, monkeypatch):
+        self._sources(monkeypatch)
+        jf.main(["daily", "--resume", cli["master"]])
+        jf.main(["daily", "--resume", cli["master"]])
+        lines = (cli["tmp"] / "daily.log").read_text(
+            encoding="utf-8").strip().splitlines()
+        assert len(lines) == 2
+        assert lines[0].startswith("20")            # ISO-8601 stamp
+        assert "scan=ok" in lines[0]
+        assert "send=skipped" in lines[0]
+        assert "exit=0" in lines[0]
+
+    def test_no_classify_skips_the_classifier(self, cli, monkeypatch, capsys):
+        def refuse(*args, **kwargs):
+            raise AssertionError("the classifier must not run")
+        self._sources(monkeypatch)
+        monkeypatch.setattr(llm, "call_llm", refuse)
+        assert jf.main(["daily", "--resume", cli["master"],
+                        "--no-classify"]) == 0
 
 
 class TestDoctorCommand:
