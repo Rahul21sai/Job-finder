@@ -19,14 +19,14 @@ gap stays an explicit decision rather than something that looks unfinished.
 """
 from __future__ import annotations
 
-from . import (adzuna, ats_boards, board_registry, careerjet, internal_boards,
-               manual, oracle_hcm, rss, unstop, workday)
+from . import (adzuna, ats_boards, board_registry, careerjet, goldman,
+               internal_boards, manual, oracle_hcm, rss, unstop, workday)
 from .base import JobPosting, dedupe, fetch, html_to_text
 
 __all__ = ["JobPosting", "dedupe", "fetch", "html_to_text", "manual",
            "adzuna", "ats_boards", "rss", "workday", "oracle_hcm",
-           "internal_boards", "careerjet", "unstop", "board_registry",
-           "run_sources", "REFUSED_SOURCES"]
+           "internal_boards", "careerjet", "unstop", "goldman",
+           "board_registry", "run_sources", "REFUSED_SOURCES"]
 
 
 # Each entry is a source that could be added and is not. The reason travels
@@ -128,6 +128,16 @@ def run_sources(profile, config_module,
         tasks.append((f"oracle:{company}",
                       lambda h=host, sn=site_number, c=company:
                       oracle_hcm.jobs(h, sn, c, limit=100)))
+
+    # Goldman Sachs. Its own Oracle tenant rather than a row in oracle_hcm.SEEDS,
+    # because the site number is not discoverable by probing: an unknown one
+    # answers HTTP 200 with every site unioned and echoes the requested number
+    # back verbatim, so the wrong answer looks healthy. The adapter carries the
+    # one verified constant and its own docstring explaining how it was found.
+    for host, site_number, company in goldman.SEEDS:
+        tasks.append((f"goldman:{company}",
+                      lambda h=host, sn=site_number, c=company:
+                      goldman.jobs(h, sn, c, limit=100)))
 
     # Four companies with no third-party ATS. Queries are kept short on purpose:
     # each is one HTTP round trip per query per board, and the fit scorer plus
