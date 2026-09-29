@@ -1,6 +1,7 @@
 import pytest
 from jobfinder.eligibility import (
-    assess, title_level, extract_min_years, is_fixed_term, BANDS)
+    assess, title_level, extract_min_years, is_fixed_term,
+    mentions_seniority, BANDS)
 
 
 class Job:
@@ -103,7 +104,8 @@ def test_llm_is_only_consulted_when_regex_finds_nothing():
 
 
 def test_llm_band_used_when_regex_silent():
-    job = Job("Software Engineer", "We want a strong builder who ships.")
+    job = Job("Software Engineer",
+                  "Hands-on experience shipping production services.")
     r = assess(job, PROF, CFG, today=TODAY, classify=lambda b: "ZERO_TO_TWO")
     assert r.bucket == "eligible"
     assert r.llm_band == "ZERO_TO_TWO"
@@ -111,7 +113,8 @@ def test_llm_band_used_when_regex_silent():
 
 @pytest.mark.parametrize("bad", ["garbage", "", "  ", "ELIGIBLE", None])
 def test_out_of_enum_llm_response_becomes_unknown(bad):
-    job = Job("Software Engineer", "A builder who ships.")
+    job = Job("Software Engineer",
+                  "Hands-on experience shipping production services.")
     r = assess(job, PROF, CFG, today=TODAY, classify=lambda b: bad)
     assert r.llm_band == "UNKNOWN"
     assert r.bucket == "needs_eyeball"
@@ -120,7 +123,8 @@ def test_out_of_enum_llm_response_becomes_unknown(bad):
 def test_llm_exception_becomes_unknown_not_a_crash():
     def boom(block):
         raise RuntimeError("api down")
-    job = Job("Software Engineer", "A builder who ships.")
+    job = Job("Software Engineer",
+                  "Hands-on experience shipping production services.")
     r = assess(job, PROF, CFG, today=TODAY, classify=boom)
     assert r.bucket == "needs_eyeball"
 
@@ -131,7 +135,8 @@ def test_llm_exception_becomes_unknown_not_a_crash():
     ("FOUR_PLUS", "rejected"), ("SENIOR", "rejected"),
 ])
 def test_band_to_bucket(band, expected):
-    job = Job("Software Engineer", "A builder who ships.")
+    job = Job("Software Engineer",
+                  "Hands-on experience shipping production services.")
     assert assess(job, PROF, CFG, today=TODAY,
                   classify=lambda b: band).bucket == expected
 
@@ -543,3 +548,70 @@ class TestAWorkdayLocationCountIsNotAPlace:
 
         assert assess(Job(), load_profile(), config.ELIGIBILITY,
                       today="2026-09-29").bucket == "eligible"
+
+
+class TestTheModelIsNotAskedToInventEvidence:
+    """Both found the first time the live classifier was switched on."""
+
+    @pytest.mark.parametrize("block,years", [
+        # Linq Global's real wording. Every other numeric pattern needs a "+",
+        # a range, "minimum" or "at least"; this has none, so it reached the
+        # model for a question a regex answers.
+        ("an AI Engineer with 2 years of hands-on experience in Generative AI",
+         2.0),
+        ("3 years experience required", 3.0),
+        ("5 years of professional software development", 5.0),
+        ("2 yrs of Python", 2.0),
+    ])
+    def test_a_bare_n_years_is_answered_deterministically(self, block, years):
+        assert extract_min_years(block) == (years, False)
+
+    def test_a_bare_number_needs_a_following_preposition(self):
+        """"grew the team 2 years running" is not a requirement."""
+        assert extract_min_years("grew the team 2 years running") == (None,
+                                                                     False)
+
+    @pytest.mark.parametrize("block,decorated", [
+        ("5+ years of Java", 5.0),
+        ("3-5 years of experience", 3.0),
+        ("at least 4 years of Go", 4.0),
+        ("minimum 6 years of Scala", 6.0),
+    ])
+    def test_the_decorated_patterns_still_win(self, block, decorated):
+        """The bare pattern is checked last, so a range still yields its lower
+        bound rather than whichever number the bare pattern reaches first."""
+        assert extract_min_years(block)[0] == decorated
+
+    @pytest.mark.parametrize("block,expected", [
+        ("Integrate AI systems into the platform, ensuring functionality.",
+         False),
+        ("Build great products with Python and Kubernetes.", False),
+        ("", False),
+        ("Experience with any of the following:", True),
+        ("5+ years of Java", True),
+        ("We want a senior engineer", True),
+    ])
+    def test_seniority_signal_detection(self, block, expected):
+        assert mentions_seniority(block) is expected
+
+    def test_a_posting_silent_on_experience_never_reaches_the_model(self):
+        """Measured: asked about descriptions that never mention years, the
+        model answered ZERO_TO_TWO and those rows went out as eligible. With no
+        evidence in the text there is no judgement to be had, so it is not
+        asked - UNKNOWN by construction, and one fewer call."""
+        from jobfinder import config
+        from jobfinder.profile import load_profile
+
+        calls = []
+
+        class Job:
+            title = "Founding AI Engineer"
+            description = "Integrate AI systems into the platform."
+            location = "Bengaluru, India"
+
+        got = assess(Job(), load_profile(), config.ELIGIBILITY,
+                     today="2026-09-29",
+                     classify=lambda b: calls.append(b) or "ZERO_TO_TWO")
+        assert calls == []
+        assert got.bucket == "needs_eyeball"
+        assert any("nothing about experience" in r for r in got.reasons)

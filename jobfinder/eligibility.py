@@ -143,6 +143,24 @@ _AT_LEAST_YEARS = re.compile(
     r"(?:a\s+)?min(?:\.|imum)?\s+of)\s+(\d+)\s*\+?\s*(?:years?|yrs?)\b",
     re.IGNORECASE)
 
+# A bare "2 years of experience", with no "+", no range and no "at least".
+# Checked LAST of the numeric patterns, so "3-5 years" still yields its lower
+# bound and "5+ years" still yields 5.
+#
+# Found when the live classifier was first switched on: Linq Global's JD says
+# "an AI Engineer with 2 years of hands-on experience in Generative AI" and it
+# still reached the model, because every pattern above needs a decoration this
+# phrasing does not have. It is probably the second-commonest wording after
+# "N+ years", and the principle is that Python answers whatever Python can -
+# a regex verdict is free and reproducible; a model verdict is neither.
+#
+# "of/in/with" or the word "experience" must follow, so a stray "2 years" in
+# "grew the team 2 years running" is not read as a requirement.
+_BARE_YEARS = re.compile(
+    r"\b(\d{1,2})\s*(?:years?|yrs?)\b"
+    r"(?:\s+(?:of|in|with)\b|\s+experience\b)",
+    re.IGNORECASE)
+
 # Phrases that state the requisition is open to someone with no professional
 # track record. Checked after the numeric patterns: an explicit number is
 # stronger evidence than a recruiting adjective.
@@ -191,7 +209,37 @@ def extract_min_years(block: str) -> tuple[float | None, bool]:
     if any(phrase in lowered for phrase in _EARLY_CAREER):
         return 0.0, False
 
+    match = _BARE_YEARS.search(text)
+    if match:
+        return float(match.group(1)), False
+
     return None, False
+
+
+# Words that mean the text is at least TALKING about a track record. Without one
+# of these there is nothing for the classifier to read, and asking it anyway is
+# what produced a guess: on two requisitions whose descriptions never mention
+# years at all - one of them little more than "Experience with any of the
+# following:" - the model answered ZERO_TO_TWO and both went out as eligible.
+# Its own prompt tells it to answer UNKNOWN when unsure; this makes that the
+# structural outcome rather than a request, and saves the call.
+_SENIORITY_SIGNALS = (
+    "year", "yr", "experience", "experienced", "fresher", "graduate", "grad",
+    "entry level", "entry-level", "junior", "senior", "intern", "internship",
+    "career", "background in", "track record", "proven", "seasoned",
+    "qualification", "eligibility",
+)
+
+
+def mentions_seniority(block: str) -> bool:
+    """Whether the block says anything a years classifier could read.
+
+    A deterministic gate in front of Step 2. False means UNKNOWN by
+    construction: no evidence exists, so no judgement is available, and asking
+    a model to produce one anyway is asking it to invent evidence.
+    """
+    lowered = _normalise(block).lower()
+    return any(signal in lowered for signal in _SENIORITY_SIGNALS)
 
 
 # ── Step 3: deterministic title proximity ────────────────────────────────────
@@ -640,6 +688,13 @@ def assess(job, profile, cfg, *, today=None, classify=None,
         # Step 2 is skipped entirely. Silence is not a zero.
         yoe_verdict = _UNKNOWN
         unknowns.append("no years stated and no classifier available")
+    elif not mentions_seniority(description):
+        # Nothing in the text for a classifier to read, so there is no judgement
+        # to be had and the model is not asked for one. Measured: on two
+        # requisitions with no mention of years at all it answered ZERO_TO_TWO
+        # and both went out as eligible.
+        yoe_verdict = _UNKNOWN
+        unknowns.append("the posting says nothing about experience at all")
     else:
         # -- Step 2: the only model call, and it decides nothing on its own --
         band = _classify_band(classify, description)
