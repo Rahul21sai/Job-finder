@@ -29,14 +29,38 @@ CAREER_OPS_DIR = ROOT.parent / "job hunter"
 CAREER_OPS_PROFILE = CAREER_OPS_DIR / "config" / "profile.yml"
 
 
+#: Names of variables .env replaced because the OS environment already held a
+#: *different* value. Names only - never values. `jf doctor` prints these.
+ENV_OVERRIDDEN: list[str] = []
+
+
 def _load_dotenv() -> None:
-    """Load .env if present. The API key is not in the shell env on this
-    machine, so this is required rather than a convenience."""
+    """Load .env, and let it win over the OS environment.
+
+    .env is where this tool documents its credentials, so it has to be the value
+    that is used. python-dotenv's default is the opposite - it never overrides a
+    variable that already exists - and that default failed silently here: an
+    ICA_API_KEY set at Windows *User* scope (25 chars, unrecognised by the
+    gateway) beat the fresh 38-char key written into .env, so every call
+    authenticated with a key nobody had just pasted. From the outside it looks
+    exactly like "my new key doesn't work".
+
+    The User-scope variable is left alone rather than reported as something to
+    delete: another tool on the machine may read it (Codex CLI's ICA provider
+    config is a plausible one), and removing it is not this tool's call.
+    """
     try:
-        from dotenv import load_dotenv
+        from dotenv import dotenv_values, load_dotenv
     except ImportError:
         return
-    load_dotenv(ROOT / ".env")
+    path = ROOT / ".env"
+    if not path.exists():
+        return
+    for key, value in dotenv_values(path).items():
+        existing = os.environ.get(key)
+        if value and existing is not None and existing != value:
+            ENV_OVERRIDDEN.append(key)
+    load_dotenv(path, override=True)
 
 
 _load_dotenv()

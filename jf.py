@@ -129,6 +129,28 @@ def _gate(postings, profile, *, classify=None, fetch_jds=True, verbose=True):
 
 
 # ── doctor ───────────────────────────────────────────────────────────────────
+def _explain_gateway_error(text: str) -> str:
+    """Plain meaning of the ICA gateway's three credential errors.
+
+    Measured against the live gateway; they are three different problems with
+    three different fixes, and the raw bodies do not make that obvious.
+    "Unknown" in particular reads like "expired" and is not: an expired key is a
+    key the gateway recognises, an unknown one is a string it never issued.
+    """
+    lowered = text.lower()
+    if "unknown icakey" in lowered:
+        return ("The gateway has no record of this key. It is not expired - it "
+                "is not a key\n          this gateway issued. Copy it again from "
+                "ICA -> Settings -> API Keys ->\n          ICA APIs, on the same "
+                f"host as ICA_BASE_URL ({config.PROVIDERS['ica']['base_url']}).")
+    if "developer api key has expired" in lowered:
+        return ("The key is real but has aged out. Regenerate it in ICA -> "
+                "Settings -> API Keys.")
+    if "invalid icakey" in lowered:
+        return "The key is empty or malformed - check .env for a truncated paste."
+    return ""
+
+
 def cmd_doctor(args) -> int:
     print()
     report.hr("=")
@@ -179,12 +201,24 @@ def cmd_doctor(args) -> int:
             detail = next((ln for ln in first if "error" in ln.lower()),
                           first[0] if first else "")
             print(f"    FAIL  {detail.strip()[:110]}")
+            meaning = _explain_gateway_error(str(exc))
+            if meaning:
+                print(f"          {meaning}")
             problems.append(
                 f"{config.DEFAULT_PROVIDER} credential is present but the "
                 f"provider rejected it — regenerate the key")
     else:
         print("    ..    add --ping to verify the key with one live call "
               "(catches expired keys)")
+
+    if config.ENV_OVERRIDDEN:
+        # Not a failure, but it is the situation that makes a fresh key look
+        # broken, so it is said out loud rather than resolved silently.
+        print(f"    ..    .env overrode a different value already in your OS "
+              f"environment for: {', '.join(config.ENV_OVERRIDDEN)}")
+        print("          .env wins, so the value you wrote there is the one in "
+              "use. The OS copy\n          was left in place, in case another "
+              "tool on this machine reads it.")
 
     print("\n  latex engine")
     engine = compiler.find_engine()
