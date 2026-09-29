@@ -1,564 +1,461 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Req Radar — where things stand</title>
+<title>Req Radar — how far the idea got built</title>
 <style>
   :root{
     --field:#EEF1F4; --surface:#F8FAFB; --ink:#17212B; --muted:#5A6874;
     --rule:#C7D0D9; --rule-soft:#DDE3E9;
-    --signal:#0F6E5C; --pending:#8A6D2F; --stop:#A4243B;
+    --signal:#0F6E5C; --pending:#7A5F25; --stop:#A4243B;
     --sans:'IBM Plex Sans','Segoe UI Variable Text','Segoe UI',system-ui,-apple-system,sans-serif;
     --mono:'IBM Plex Mono',ui-monospace,Consolas,'Cascadia Mono',monospace;
   }
   *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
   body{margin:0;background:var(--field);color:var(--ink);
        font:400 16px/1.62 var(--sans);-webkit-font-smoothing:antialiased}
-  .wrap{max-width:820px;margin:0 auto;padding:0 24px 100px}
+  .wrap{max-width:860px;margin:0 auto;padding:0 24px 100px}
 
   header{padding:64px 0 34px;border-bottom:1px solid var(--rule)}
   h1{margin:0;font-size:clamp(1.9rem,5vw,2.7rem);font-weight:300;
-     line-height:1.14;letter-spacing:-.025em;max-width:22ch}
-  header .sub{margin-top:16px;color:var(--muted);font-size:15px;max-width:60ch}
-  header .when{margin-top:20px;font:13px var(--mono);color:var(--muted)}
+     line-height:1.14;letter-spacing:-.025em;max-width:20ch}
+  header .sub{margin-top:18px;font-size:1.12rem;line-height:1.5;max-width:58ch}
+  header .when{margin-top:18px;font-size:14px;color:var(--muted)}
+  header .when b{font-family:var(--mono);font-variant-numeric:tabular-nums;
+                 color:var(--ink);font-weight:500}
 
-  h2{margin:58px 0 6px;font-size:1.32rem;font-weight:600;letter-spacing:-.015em;
-     padding-top:16px;border-top:1px solid var(--rule-soft)}
-  h2:first-of-type{border-top:0}
+  h2{margin:60px 0 6px;font-size:1.34rem;font-weight:600;letter-spacing:-.015em;
+     padding-top:18px;border-top:1px solid var(--rule-soft)}
+  /* The header's rule already separates the first section - a second rule
+     here drew two lines with an empty band between them. */
+  header + h2{margin-top:40px;padding-top:0;border-top:0}
   h2 + .lede{margin:0 0 20px;color:var(--muted);font-size:15px;max-width:66ch}
-  h3{margin:32px 0 8px;font-size:1.02rem;font-weight:600;letter-spacing:-.005em}
+  h3{margin:32px 0 8px;font-size:1.04rem;font-weight:600}
   p{max-width:68ch}
   ul,ol{max-width:66ch;padding-left:22px}
   li{margin:6px 0}
   strong{font-weight:600}
   code{font:.88em var(--mono);background:var(--surface);padding:1px 5px;
        border:1px solid var(--rule-soft);border-radius:2px}
-  a{color:var(--signal)}
 
-  table{width:100%;border-collapse:collapse;font-size:14.5px;margin:14px 0 6px}
+  table{width:100%;border-collapse:collapse;font-size:14.5px;margin:14px 0 8px}
   th{text-align:left;font-weight:600;font-size:13.5px;padding:9px 10px;
      border-bottom:1px solid var(--rule)}
-  td{padding:9px 10px;border-bottom:1px solid var(--rule-soft);
-     vertical-align:top}
+  td{padding:9px 10px;border-bottom:1px solid var(--rule-soft);vertical-align:top}
   td.n,th.n{text-align:right;font-family:var(--mono);
             font-variant-numeric:tabular-nums;white-space:nowrap}
   tbody tr:hover td{background:var(--surface)}
+  td .sm{display:block;color:var(--muted);font-size:13.5px;margin-top:2px}
 
-  .pull{margin:24px 0;padding:18px 22px;background:var(--surface);
+  /* The build level, shown as four segments so a row reads at a glance. The
+     number is also written out, so colour never carries the meaning alone. */
+  .lv{display:inline-flex;gap:3px;vertical-align:middle;margin-right:8px}
+  .lv i{display:block;width:14px;height:8px;background:var(--rule-soft)}
+  .lv.l1 i:nth-child(-n+1),
+  .lv.l2 i:nth-child(-n+2){background:var(--pending)}
+  .lv.l3 i:nth-child(-n+3){background:var(--signal)}
+  .lvt{font-size:13.5px;white-space:nowrap}
+
+  .verdict{margin:26px 0;padding:22px 24px;background:var(--surface);
+           border-left:3px solid var(--signal)}
+  .verdict p{margin:0;font-size:1.08rem;line-height:1.55;max-width:64ch}
+  .verdict p + p{margin-top:12px}
+  .pull{margin:22px 0;padding:16px 20px;background:var(--surface);
         border-left:3px solid var(--signal)}
   .pull p{margin:0;max-width:64ch}
+  .pull p + p{margin-top:10px}
   .pull.warn{border-left-color:var(--pending)}
   .pull.bad{border-left-color:var(--stop)}
 
-  .chose{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;
-         margin:16px 0 6px;font-size:15px}
-  .chose dt{font-weight:600;white-space:nowrap}
-  .chose dd{margin:0 0 10px;color:var(--muted)}
-  .chose dd b{color:var(--ink);font-weight:500}
-
-  .bars{margin:18px 0 6px}
-  .bar{display:grid;grid-template-columns:1fr 46px;gap:12px;align-items:center;
-       margin:7px 0;font-size:14.5px}
-  .bar .t{position:relative;height:26px;background:var(--surface);
-          border:1px solid var(--rule-soft)}
-  .bar .t i{position:absolute;inset:0 auto 0 0;background:var(--signal);
-            opacity:.14}
-  .bar .t span{position:absolute;left:10px;top:3px;line-height:20px}
-  .bar .v{font:13.5px var(--mono);font-variant-numeric:tabular-nums;
-          text-align:right;color:var(--muted)}
-  .bar.done .t i{opacity:.2}
-  .bar.todo .t i{background:var(--pending);opacity:.16}
+  .levels{display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin:22px 0 6px;
+          border:1px solid var(--rule-soft);background:var(--surface)}
+  .levels div{padding:14px 16px;border-right:1px solid var(--rule-soft)}
+  .levels div:last-child{border-right:0}
+  .levels b{display:block;font:500 2rem/1 var(--mono);
+            font-variant-numeric:tabular-nums;margin-bottom:6px}
+  .levels span{font-size:13.5px;color:var(--muted)}
+  .levels .l3 b{color:var(--signal)} .levels .l2 b{color:var(--pending)}
 
   pre{font:13px/1.65 var(--mono);background:var(--surface);
-      border:1px solid var(--rule-soft);padding:15px;overflow-x:auto;
-      margin:14px 0}
-  .tick{color:var(--signal);font-weight:600}
-  .cross{color:var(--stop);font-weight:600}
-  .wait{color:var(--pending);font-weight:600}
+      border:1px solid var(--rule-soft);padding:15px;overflow-x:auto;margin:14px 0}
+  .steps{counter-reset:s;list-style:none;padding:0;max-width:none}
+  .steps li{counter-increment:s;display:grid;grid-template-columns:2rem 1fr;
+            gap:0 10px;margin:0;padding:12px 0;border-bottom:1px solid var(--rule-soft)}
+  .steps li::before{content:counter(s);font:500 1.05rem var(--mono);color:var(--muted)}
+  .steps li b{font-weight:600}
+  .steps li span{grid-column:2;color:var(--muted);font-size:14.5px;margin-top:2px}
+
   footer{margin-top:64px;padding-top:22px;border-top:1px solid var(--rule);
          color:var(--muted);font-size:14px}
-  @media (max-width:600px){
+  footer table{font-size:13.5px}
+  :focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+  @media (max-width:640px){
     .wrap{padding:0 16px 70px} header{padding:38px 0 26px}
-    .chose{grid-template-columns:1fr} .chose dt{margin-top:6px}
+    .levels{grid-template-columns:repeat(2,1fr)}
+    .levels div:nth-child(2){border-right:0}
+    .levels div:nth-child(-n+2){border-bottom:1px solid var(--rule-soft)}
     table{font-size:13.5px} td,th{padding:7px 6px}
   }
 </style></head><body>
 <div class="wrap">
 
 <header>
-  <h1>Req Radar</h1>
-  <div class="sub">Everything decided, built and left to do — and where your
-    original idea changed, with the reason.</div>
-  <div class="when">27 September 2026. 17 commits, 627 tests passing,
-    8,141 lines of Python.</div>
+  <h1>How far the idea got built</h1>
+  <div class="sub">The machine is built and it runs. Everything that doesn't
+    need a language model has run on real data. The two parts that do have
+    never made a live call — because no key exists yet that the ICA gateway
+    recognises.</div>
+  <div class="when">29 September 2026. <b>29</b> commits since 27 September,
+    <b>751</b> tests passing, <b>10,722</b> lines of Python,
+    <b>14,813</b> real requisitions in the database.</div>
 </header>
 
-<h2>What I understood you wanted</h2>
-<p class="lede">Your words: automate the job search, the applying and the resume
-making, with keywords, in one go, all AI — and land a job in two months.</p>
+<h2>The short answer</h2>
+<p class="lede">Your idea broken into the thirteen parts it actually needs, each
+rated on the same four-step scale. The totals are counted from the table below,
+not estimated.</p>
 
-<p>I read that as four things you wanted taken off your hands: <strong>find the
-jobs</strong>, <strong>tailor the resume to each one</strong>, <strong>submit the
-application</strong>, and <strong>do it at volume</strong> — because 20–30
-minutes per company by hand, across Amazon, Amex, Target, myKaarma, AMD and the
-rest, does not fit around a full-time job at IBM.</p>
-
-<p>Before building any of it I ran six research agents over the whole
-problem — competitors, job-data sources, whether auto-apply actually works, how
-ATSs really parse resumes, how people at your level actually get hired in
-Bengaluru, and what open source already exists. About 1.5 million tokens, every
-substantive claim checked against a live endpoint, a primary source, or an
-experiment I ran locally.</p>
-
-<p><strong>Three of those four things survived. One did not, and one turned out
-to be aimed at the wrong target.</strong></p>
-
-<h2>The finding that changed the plan</h2>
-<p class="lede">You cannot out-apply a market that has nothing open at your
-level. That is the actual situation.</p>
-
-<p>These are first-party numbers pulled straight from each company's own job API
-on 26–27 September:</p>
-
-<table>
-  <thead><tr><th>Company (India)</th><th class="n">Open eng roles</th>
-    <th class="n">At your level (≤1–2 yrs)</th></tr></thead>
-  <tbody>
-    <tr><td>Amazon India</td><td class="n">238</td>
-        <td class="n">7 of the 100 newest</td></tr>
-    <tr><td>Visa India</td><td class="n">45</td><td class="n">1</td></tr>
-    <tr><td>Atlassian India</td><td class="n">28</td><td class="n">0</td></tr>
-    <tr><td>Salesforce India</td><td class="n">—</td><td class="n">0</td></tr>
-    <tr><td>JPMorgan India</td><td class="n">—</td>
-        <td class="n">0 <span class="muted">(ladder starts at SE-II)</span></td></tr>
-  </tbody>
-</table>
-
-<div class="pull">
-  <p><strong>So the bottleneck was never throughput.</strong> A perfect
-  application machine aimed at zero eligible roles produces zero offers. The
-  scarce thing is not your time applying — it is a requisition you actually
-  qualify for. Those appear rarely and close fast.</p>
+<div class="levels">
+  <div class="l3"><b>6</b><span>proven on live data</span></div>
+  <div class="l2"><b>6</b><span>built and tested, never run live</span></div>
+  <div><b>1</b><span>designed only</span></div>
+  <div><b>0</b><span>running on its own</span></div>
 </div>
 
-<p>That flipped the build. Instead of a machine that applies to more things, you
-now have one that <strong>finds the rare thing you qualify for and tells you
-within hours</strong>.</p>
+<div class="verdict">
+  <p><strong>What works today, on real data:</strong> finding jobs from your
+  five company lists, reaching all seven of your named target companies,
+  deciding which requisitions you actually qualify for, compiling an
+  ATS-safe PDF, the daily scan, and the website.</p>
+  <p><strong>What is built but has never run for real:</strong> the two AI
+  steps — reading job descriptions that don't state a years requirement, and
+  rewriting your resume for a specific job. Both are fully tested against
+  stand-ins. Both need a working key, and the one in your <code>.env</code> is
+  not one the gateway recognises.</p>
+</div>
 
-<h3>Two more things the research settled</h3>
+<h2>Your idea, part by part</h2>
+<p class="lede">Level 1 is designed. Level 2 is built and tested against
+recorded data. Level 3 is proven against live endpoints and real rows. Level 4
+is running without you.</p>
 
-<p><strong>Auto-apply is a dead feature — and I did not build it.</strong> Not
-caution; evidence:</p>
 <table>
-  <thead><tr><th>Who</th><th class="n">Applications</th><th>Result</th></tr></thead>
+  <thead><tr><th>What you asked for</th><th>Level</th><th>What it rests on</th></tr></thead>
   <tbody>
-    <tr><td>One person, 7 paid tools, published every number</td>
-        <td class="n">~700</td><td>3 interviews, <strong>0 offers</strong> — then
-        got hired through a cousin's referral</td></tr>
-    <tr><td>Another, $639 over 78 days</td><td class="n">1,283</td>
-        <td>6–7 interviews (<strong>under 1%</strong>)</td></tr>
-    <tr><td>LazyApply, 30-day hands-on test</td><td class="n">892</td>
-        <td><strong>0 submissions on Workday, 0 on Taleo</strong></td></tr>
+    <tr><td><strong>Find jobs from my company lists</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>14,813 requisitions stored, 1,339 in India. 331 companies parsed out
+        of your five PDFs, 93 of their job boards verified by hand.</td></tr>
+    <tr><td><strong>Reach the companies I named</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>All seven — JPMorgan, Goldman Sachs, Visa, Apple, Salesforce, Shell,
+        AMD — plus Amazon. Each one probed live today.</td></tr>
+    <tr><td><strong>Tell me what I actually qualify for</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>All 14,813 gated. The eligible list was audited row by row today,
+        which is how eleven defects below were found.</td></tr>
+    <tr><td><strong>Use AI to read job descriptions</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>Built and tested; never made a live call.
+        <span class="sm">Blocked on a working key.</span></td></tr>
+    <tr><td><strong>Rewrite my resume with the right keywords</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>Two-call pipeline and six guards, tested on stand-ins.
+        <span class="sm">Blocked on a working key.</span></td></tr>
+    <tr><td><strong>Produce the PDF</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>All four of your masters compiled for real with MiKTeX, one page
+        each, every known word surviving text extraction.</td></tr>
+    <tr><td><strong>Apply for me</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>Prepares the PDF and opens the real posting; you click submit. It
+        never submits on its own, on purpose — see below.
+        <span class="sm">Waits on the resume step.</span></td></tr>
+    <tr><td><strong>Who can refer me</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>Ranks named people against a specific opening.
+        <span class="sm">No contacts loaded yet.</span></td></tr>
+    <tr><td><strong>Which channel is working</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>Built into the Pipeline tab.
+        <span class="sm">Zero applications sent, so nothing to measure.</span></td></tr>
+    <tr><td><strong>A daily scan and a morning brief</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>Ran end to end on live sources.
+        <span class="sm">Not scheduled yet; Telegram not set up.</span></td></tr>
+    <tr><td><strong>A website</strong></td>
+      <td><span class="lv l3"><i></i><i></i><i></i><i></i></span><span class="lvt">3 of 4</span></td>
+      <td>Five tabs; 1,318 text elements measured against the accessibility
+        contrast standard, none failing.
+        <span class="sm">Runs on your laptop only.</span></td></tr>
+    <tr><td><strong>Use it from my phone</strong></td>
+      <td><span class="lv l1"><i></i><i></i><i></i><i></i></span><span class="lvt">1 of 4</span></td>
+      <td>Two safe routes written up.
+        <span class="sm">Waiting on whether you own a domain.</span></td></tr>
+    <tr><td><strong>Checks on every change</strong></td>
+      <td><span class="lv l2"><i></i><i></i><i></i><i></i></span><span class="lvt">2 of 4</span></td>
+      <td>751 tests pass on a simulated fresh checkout with no keys.
+        <span class="sm">Never run on GitHub — the repo has no remote.</span></td></tr>
   </tbody>
 </table>
-<p>Workday and Taleo are most of your target list. On top of that, Indeed shipped
-auto-submit in July 2026, killed it four weeks later, and <strong>banned
-third-party automation in its terms on 17 July 2026</strong> — which applies in
-India. LinkedIn prohibits it and will restrict the account you need for this
-search. Both of the most-starred open-source job agents refuse to auto-submit
-too.</p>
 
-<p><strong>Your PDF keyword injection does nothing.</strong> This one matters
-because it was a pillar of your existing tool. Apache Tika — the extraction stack
-most ATSs actually use — reads document metadata into one channel and body text
-into a completely separate one. They never mix. I verified it locally: sentinel
-words written into <code>/Keywords</code> are provably in the file's bytes and
-absent from every text extractor. Even Rezi, who would profit if it worked, says
-plainly that PDF metadata does not affect ATS.</p>
+<h2>The one thing blocking the rest</h2>
+<p class="lede">Your key. It is two problems, and only one of them was yours.</p>
 
+<h3>The part that was the tool's fault — fixed</h3>
+<p>There was already an <code>ICA_API_KEY</code> set in your
+<strong>Windows user environment</strong>, 25 characters long, and the tool's
+<code>.env</code> loader never overrides a variable that already exists. So the
+38-character key you pasted was silently ignored and every call went out with
+the other one. That would have looked exactly like "my new key doesn't work"
+no matter what you put in <code>.env</code>.</p>
+<p><code>.env</code> now wins, and <code>jf doctor</code> says out loud when it
+has overridden something. The user-level variable was left alone — another
+tool on your machine may read it.</p>
+
+<h3>The part that needs you</h3>
+<p>Your key isn't recognised either. I tested both keys against both gateway
+hosts, using a model-list call that checks the key without spending credits:</p>
+<table>
+  <thead><tr><th>Key</th><th>Service Essentials</th><th>Beta</th></tr></thead>
+  <tbody>
+    <tr><td>The one in your <code>.env</code> (38 characters)</td>
+        <td>401 Unknown icaKey</td><td>401 Unknown icaKey</td></tr>
+    <tr><td>The one in your Windows user environment (25)</td>
+        <td>401 Unknown icaKey</td><td>401 Unknown icaKey</td></tr>
+  </tbody>
+</table>
 <div class="pull warn">
-  <p>Your live <code>Naga_Sai_Rahul_Vudumula_Amazon_SDE_Resume.pdf</code> carried
-  <strong>44 keywords, 10 of which appear nowhere in the visible text</strong> —
-  including <code>SDE</code>, <code>Distributed Systems</code>,
-  <code>Microservices</code> and four Amazon Leadership Principles. Buying
-  nothing, and reading as keyword stuffing to any recruiter who looks at the
-  parsed-text pane. This is the file your portfolio serves publicly.</p>
+  <p><strong>"Unknown" is not "expired."</strong> An expired key is one the
+  gateway recognises and has retired. "Unknown" means it has no record of that
+  string at all — so it isn't a key this gateway issued. Copy a fresh
+  <strong>Developer API key</strong> from <strong>ICA → Settings → API Keys →
+  ICA APIs</strong>, on Service Essentials, into <code>.env</code>, then run
+  <code>python jf.py doctor --ping</code>.</p>
 </div>
+<p>If you'd rather keep your job search off your work credential and its
+weekly budget, a personal Anthropic key works too: set
+<code>ANTHROPIC_API_KEY</code> and <code>JF_PROVIDER=anthropic</code>.</p>
 
-<h3>And the deadline, which is arithmetic</h3>
-<p><strong>IBM India enforces a 90-day notice period</strong> for anyone who
-joined on or after 18 July 2022, regardless of probation. You joined November
-2025. Buyout is at IBM's option and is routinely refused.</p>
-<p>So "employed somewhere new by 30 November" is not achievable anywhere on your
-list. The only coherent goal is a <strong>signed written offer by 30
-November, starting February–March 2027</strong>. Tell every recruiter "90 days,
-negotiable to 30–60" or you get filtered out at the screen.</p>
+<h3>What a working key unlocks</h3>
+<p><strong>219 of the 220 jobs waiting on an eyeball are there for one
+reason: the job description never states a years requirement.</strong> That is
+exactly the case the AI step exists for, and 73 of those jobs are at your named
+target companies. Reading them costs almost nothing: the classifier returns a
+single word and runs on <code>claude-haiku-4-5</code>, which is cost tier 0×
+on your gateway. Resume rewriting uses <code>claude-sonnet-5</code>.</p>
 
-<h2>What actually moves the needle</h2>
-<p class="lede">Measured, not assumed. This is what the tool is now built
-around.</p>
-
+<h2>Where your named companies stand</h2>
+<p class="lede">Live from the database, after today's fixes.</p>
 <table>
-  <thead><tr><th>Channel</th><th class="n">Application → offer</th>
-    <th class="n">vs cold apply</th></tr></thead>
+  <thead><tr><th>Company</th><th class="n">You qualify</th><th class="n">Waiting</th>
+    <th class="n">Ruled out</th></tr></thead>
   <tbody>
-    <tr><td><strong>Warm referral</strong></td><td class="n">6.4%</td>
-        <td class="n">36×</td></tr>
-    <tr><td>Recruiter finds you</td><td class="n">1.5%</td><td class="n">8×</td></tr>
-    <tr><td>Cold apply / LinkedIn Easy Apply</td><td class="n">0.18%</td>
-        <td class="n">baseline</td></tr>
+    <tr><td>JPMorgan Chase</td><td class="n">0</td><td class="n">6</td><td class="n">189</td></tr>
+    <tr><td>Goldman Sachs</td><td class="n">0</td><td class="n">6</td><td class="n">92</td></tr>
+    <tr><td>Visa</td><td class="n">0</td><td class="n">5</td><td class="n">115</td></tr>
+    <tr><td>Apple</td><td class="n">0</td><td class="n">13</td><td class="n">11</td></tr>
+    <tr><td>Salesforce</td><td class="n">0</td><td class="n">18</td><td class="n">157</td></tr>
+    <tr><td>Shell</td><td class="n">0</td><td class="n">8</td><td class="n">57</td></tr>
+    <tr><td>AMD</td><td class="n">0</td><td class="n">17</td><td class="n">87</td></tr>
+    <tr><td>Amazon</td><td class="n">2</td><td class="n">0</td><td class="n">88</td></tr>
   </tbody>
 </table>
-<p>Referrals are about 1% of all applications and roughly 17% of all hires. Cold
-applying needs ~500 applications per expected offer.</p>
+<p>Zero at seven of eight is not "you don't qualify." Their job lists arrive
+without a years figure the rules can read, so the honest answer is "don't know
+yet" — that is what "waiting" means. Most of the ruled-out rows are senior,
+non-engineering, or outside India.</p>
+<p><strong>The Visa requisition I recommended from day one, REF088653W, has
+closed.</strong> It is not among Visa's 65 current India postings and its own
+page now refuses access. I've stopped recommending it.</p>
 
-<p>And the second-largest effect, <strong>title proximity</strong>: a
-200-application study measured a <strong>22% screen rate when your most recent
-title is within one level of the job's</strong>, and <strong>4% when it is two or
-more levels off</strong>. Tailoring, for comparison, moved a screen rate from 9%
-to 14% — real, but modest.</p>
-
-<div class="pull">
-  <p><strong>The honest version is not "tailor harder."</strong> Tailoring is
-  table stakes inside a channel that barely works. The leverage is in changing
-  channel, and in only applying where your title is within one level. Both are
-  now enforced in code rather than left to discipline.</p>
+<h2>The 21 you qualify for today</h2>
+<p class="lede">Every one cleared the years bar, the title gap, the location
+check, contract type, and your avoid list — on evidence, not assumption.</p>
+<table>
+  <thead><tr><th class="n">Fit</th><th>Company</th><th>Role</th><th>Where</th></tr></thead>
+  <tbody>
+    <tr><td class="n">100</td><td>Opticent</td><td>Full Stack Software Engineer</td><td>Bangalore</td></tr>
+    <tr><td class="n">94</td><td>Databricks</td><td>AI Engineer, Forward Deployed</td><td>Remote, India</td></tr>
+    <tr><td class="n">94</td><td>Unnanu</td><td>Embedded AI Engineer</td><td>Hyderabad</td></tr>
+    <tr><td class="n">92</td><td>IntegrateUS</td><td>Generative AI Engineer</td><td>Hyderabad</td></tr>
+    <tr><td class="n">89</td><td>IntegrateUS</td><td>Responsible AI Engineer</td><td>Hyderabad</td></tr>
+    <tr><td class="n">84</td><td>Maytrixtech</td><td>Software Engineer</td><td>Bangalore</td></tr>
+    <tr><td class="n">84</td><td>Tolsoft</td><td>Software Engineer</td><td>Bangalore</td></tr>
+    <tr><td class="n">84</td><td>ZoomInfo</td><td>Software Engineer I, Salesforce</td><td>Bengaluru</td></tr>
+    <tr><td class="n">84</td><td>Persist Ventures</td><td>AI Product Engineer, Full Stack</td><td>Remote</td></tr>
+    <tr><td class="n">83</td><td>Neugence Technology</td><td>Founding Software Engineer</td><td>Remote</td></tr>
+    <tr><td class="n">82</td><td>Edubuk Technologies</td><td>AI Engineer</td><td>Bangalore and 5 others</td></tr>
+    <tr><td class="n">80</td><td>Unnanu</td><td>Neuro Symbolic AI Engineer</td><td>Hyderabad</td></tr>
+    <tr><td class="n">78</td><td>Elevate Management</td><td>Software Engineer</td><td>Remote</td></tr>
+    <tr><td class="n">76</td><td>Persist Ventures</td><td>AI Software Engineer</td><td>Remote</td></tr>
+    <tr><td class="n">72</td><td>Amazon</td><td>Software Dev Engineer, Amazon Pay</td><td>Hyderabad</td></tr>
+    <tr><td class="n">72</td><td>Unnanu</td><td>AI Engineer</td><td>Hyderabad</td></tr>
+    <tr><td class="n">71</td><td>xVector Labs</td><td>Software Engineer</td><td>Remote</td></tr>
+    <tr><td class="n">66</td><td>Tringapps Research Labs</td><td>AI Engineer</td><td>Remote</td></tr>
+    <tr><td class="n">59</td><td>ZoomInfo</td><td>Software Engineer I, Salesforce Support</td><td>Bengaluru</td></tr>
+    <tr><td class="n">49</td><td>Persist Ventures</td><td>AI Engineer, Automation</td><td>Remote</td></tr>
+    <tr><td class="n">46</td><td>Amazon</td><td>Data Engineer I</td><td>Bengaluru</td></tr>
+  </tbody>
+</table>
+<div class="pull warn">
+  <p><strong>Read this list with one caveat.</strong> Sixteen of the 21 come
+  from Unstop, mostly small companies. That isn't because their jobs are
+  better — Unstop is the only source that states years in a structured field,
+  so it's the only one the rules can fully judge today. The strongest four to
+  look at first: <strong>Databricks</strong>, <strong>Amazon Pay</strong>, and
+  the two <strong>ZoomInfo</strong> roles.</p>
 </div>
 
-<h2>Decisions you made</h2>
-<p class="lede">I asked, you chose. Recorded so nothing is ambiguous later.</p>
+<h2>Eleven defects found by checking the results</h2>
+<p class="lede">None of these showed up in the tests. Every one showed up the
+moment I read the tool's actual output against your actual data.</p>
+<table>
+  <thead><tr><th>What was wrong</th><th>What it did to your list</th></tr></thead>
+  <tbody>
+    <tr><td>Your new key was silently ignored</td>
+        <td>Every call used a stale key from your Windows environment</td></tr>
+    <tr><td>Your years of experience read as 0.0</td>
+        <td>Every job asking for a year or more was rejected. Two Amazon roles
+          came back when fixed.</td></tr>
+    <tr><td>"Degree or equivalent" read as an alternative to experience</td>
+        <td>Eight Amazon roles demanding 3–5 years sat at the top of your
+          eligible list</td></tr>
+    <tr><td>"Member of Technical Staff" read as a senior title</td>
+        <td>39 roles rejected — it's the standard title at Salesforce, OpenAI,
+          Anthropic and Cohere</td></tr>
+    <tr><td>No check that a role was engineering</td>
+        <td>A customer-success job in Denver was marked eligible</td></tr>
+    <tr><td>A missing location counted as a pass</td>
+        <td>A job with no location at all was marked eligible</td></tr>
+    <tr><td>Your avoid list didn't apply to the eligible list</td>
+        <td>Test-automation roles could reach your morning brief</td></tr>
+    <tr><td>"2 Locations" read as a place</td>
+        <td>All 61 multi-location Workday jobs rejected, Visa and Salesforce
+          among them</td></tr>
+    <tr><td>Workday fetched each company's first 220 jobs worldwide</td>
+        <td>Visa returned 73 jobs with almost none in India</td></tr>
+    <tr><td>Workday stopped after 40 results</td>
+        <td>Salesforce Bangalore delivered 40 of its 88</td></tr>
+    <tr><td>A years range in a title read as a seniority level</td>
+        <td>"Software Engineer (3–5 years)" was rejected as senior</td></tr>
+  </tbody>
+</table>
+<p>The pattern across all eleven: the tool was concluding something — for you
+or against you — that it had no evidence for. The tests passed because they
+were written with the same assumptions as the code. The fix each time was
+to make an unknown stay unknown, and to write the test against your real
+profile and real data rather than a tidy stand-in.</p>
 
-<dl class="chose">
-  <dt>What gets built</dt>
-  <dd><b>A private tool, deployed, for you only.</b> Not a public product —
-    that would have become the job instead of getting you the job.</dd>
-
-  <dt>Who runs the AI</dt>
-  <dd>You first chose a personal Anthropic key, then handed me the ICA docs, so
-    <b>ICA (the IBM gateway)</b>. I flagged once that it is a work credential on
-    a budget you have called too tight, and then went with your call. The tool
-    supports both and uses whichever key is present.</dd>
-
-  <dt>How far automation goes</dt>
-  <dd><b>Assisted apply only.</b> The tool never submits. It prepares the
-    tailored PDF and opens the real form; you review and click.</dd>
-
-  <dt>Build order</dt>
-  <dd><b>The radar first, the dashboard second</b> — so the website had real
-    data in it on day one instead of being an empty shell.</dd>
-
-  <dt>The goal</dt>
-  <dd><b>Signed offer by 30 November</b>, February–March start. The 90-day notice
-    makes anything earlier impossible.</dd>
-
-  <dt>Referrals</dt>
-  <dd><b>Rank named humans against a specific open role. No generated
-    messages.</b> Three people already shipped cold-email generators in 2026; the
-    consensus was that the tool is a better resume project than a job strategy.
-    The scarce input is a credible reason to reply, which is content, not
-    tooling.</dd>
-
-  <dt>Where it runs</dt>
-  <dd><b>On your own machine, reached remotely.</b> Your pipeline needs
-    <code>pdflatex</code>, which cannot run on Vercel — so the engine stays where
-    it already works and you reach it instead.</dd>
-
-  <dt>What the screen shows</dt>
-  <dd><b>The gate, rebuilt properly</b> — eligible, waiting, ruled out, each with
-    the reason the gate gave.</dd>
-</dl>
-
-<h2>The architecture</h2>
-<p class="lede">One principle, applied everywhere: this is the same shape that
-took you from #62 to #17 at HackerRank Orchestrate.</p>
-
-<div class="pull">
-  <p><strong>A bounded model that only classifies, over a deterministic core that
-  computes every value, behind an explicit verifier.</strong></p>
-</div>
-
+<h2>What I understood you wanted, and what changed</h2>
+<p>You asked for one tool that finds jobs, rewrites your resume with keywords,
+applies for you, uses AI throughout, and gets you hired within two months.
+Research across six agents changed three of those five before any code was
+written:</p>
 <ul>
-  <li>The model's <em>entire</em> job is to return one word from a fixed list of
-    six. It never returns a number.</li>
-  <li>Python computes every value: years required, your years, title level, the
-    gap, the score, keyword coverage, response latency.</li>
-  <li><strong>The model cannot influence control flow.</strong> A wrong answer, an
-    empty answer, a crash — all resolve to <code>UNKNOWN</code>, which routes to
-    human review. I verified all three paths directly. The model can never move a
-    job into "you qualify".</li>
+  <li><strong>Auto-apply was dropped, on evidence.</strong> One person ran seven
+    paid tools for a month each: about 700 applications, 3 interviews, 0
+    offers. Another tool managed zero successful submissions on Workday and
+    Taleo across 892 attempts — most of your target list. Indeed banned
+    third-party automation in July 2026.</li>
+  <li><strong>Hidden PDF keywords were dropped.</strong> The software most
+    applicant-tracking systems use reads file metadata and page text into two
+    separate places that never mix. Your Amazon resume carried 44 hidden
+    keywords, 10 of which appeared nowhere on the page.</li>
+  <li><strong>The real bottleneck turned out to be openings at your
+    level</strong>, not your time. Visa India had one engineering opening at two
+    years or less out of 45; Atlassian and Salesforce India had none. So the
+    tool's centre became finding the rare opening you qualify for, fast.</li>
+  <li><strong>The deadline moved.</strong> IBM India enforces a 90-day notice
+    period, so the realistic goal is a signed offer by 30 November with a
+    February–March start.</li>
 </ul>
 
-<p>That matters because every commercial tool in this category failed by handing
-the model judgement. One answered "yes" to <em>needs visa sponsorship</em> for a
-US citizen across a whole batch. Another leaked its own prompt into a live
-application. A third changed a graduation year from 2015 to 2025 and got the
-application rejected.</p>
+<h2>How it works</h2>
+<p>One rule governs every part that uses AI, the same shape that took you from
+#62 to #17 at HackerRank Orchestrate: <strong>the model only picks one word
+from a fixed list, and plain code computes every number and makes every
+decision.</strong> If the model answers anything else, fails, or crashes, the
+job goes to "waiting" for you to judge. The model can never move a job into
+"you qualify."</p>
+<pre>  every morning
+    fetch      Greenhouse, Lever, Ashby (121 boards), Workday (5 companies,
+               searched by your cities), Oracle (JPMorgan, Amex), Goldman,
+               Amazon, Apple, Atlassian, AMD, Unstop
+    score      rank by fit to your profile
+    gate       title level, your years, location, contract, avoid list
+                 all free and checked first; they rule out ~98% of jobs
+               only then: fetch the full job description if missing
+               only then: ask the AI for one word, if years still unstated
+    sort       you qualify   /   waiting on you   /   ruled out, with the reason
+    notify     only what is new since the last brief, to Telegram
 
-<h3>How a job flows through</h3>
-<pre>  9 sources fetch          Greenhouse · Lever · Ashby · Workday · Oracle HCM
-                           Amazon · Apple · Atlassian · AMD · Careerjet · Unstop
-        |
-  dedupe + fit score       (already existed; the scoring bug is fixed)
-        |
-  THE GATE  ────────────────────────────────────────────────────────────
-    1  regex the requirements for a years figure        free
-    2  if silent, ask the model for ONE label           only if needed
-    3  title level from the title                       free
-    3.5 compare against your years, two ways            free
-    4  verifier decides                                 free
-        |
-        +--> you qualify        cleared years, level, location, contract
-        +--> waiting            something unreadable — never guessed
-        +--> ruled out          with the exact failing check recorded
-        |
-  alert + daily brief       Telegram, 08:30
-        |
-  you pick one  ->  tailor (2 API calls, 6 guards) -> compile -> PDF
-        |
-  log the channel  ->  response latency tells you WHAT rejected you</pre>
+  when you pick one
+    tailor     two AI calls, six guards, compile, attach metadata
+    you        review the PDF, open the posting, click submit yourself
+    log        the channel, so you learn which route is actually working
 
-<p><strong>Cost follows confidence.</strong> Steps 1, 3, 3.5 and 4 are free and
-reject about 99% of a sweep. Only what survives costs an HTTP request for the job
-description, and only then does it cost tokens. On your live database that is
-<strong>83 jobs, not 7,379</strong>.</p>
+  after any rule change
+    jf regate  re-judge every stored job, no network, in about a minute</pre>
 
-<h3>Why two different models</h3>
-<table>
-  <thead><tr><th>Job</th><th>Model</th><th>Reason</th></tr></thead>
-  <tbody>
-    <tr><td>Classifying the years bar</td><td><code>claude-haiku-4-5</code></td>
-        <td>Output is one word from six. On ICA it is <strong>cost tier
-        0×</strong> — free against your weekly budget.</td></tr>
-    <tr><td>Rewriting the resume</td><td><code>claude-sonnet-5</code></td>
-        <td>Rewriting bullets while leaving every LaTeX command untouched. This
-        is where model quality is visible.</td></tr>
-  </tbody>
-</table>
-
-<h3>What it refuses to touch, and why</h3>
-<table>
-  <thead><tr><th>Source</th><th>Reason it is refused</th></tr></thead>
-  <tbody>
-    <tr><td>LinkedIn</td><td>Terms §8.2 prohibits automated access — and it is
-      the account this whole search depends on. Restriction is automated and
-      arrives without warning.</td></tr>
-    <tr><td>Naukri</td><td>Its <code>robots.txt</code> names Claude's crawler
-      specifically and sets <code>Disallow: /</code>. Also recaptcha-gated.</td></tr>
-    <tr><td>Instahyre</td><td>The API works and the terms forbid exactly this,
-      word for word. A permissive robots.txt is not permission.</td></tr>
-    <tr><td>Uber</td><td>CSRF-gated. That is a real access control, not an
-      inconvenience.</td></tr>
-    <tr><td>RemoteOK, Remotive, Himalayas, Arbeitnow, Jobicy</td>
-      <td>Measured India coverage is effectively zero — RemoteOK 1 job of 99,
-      Arbeitnow 0 of 286. Pure wasted effort.</td></tr>
-  </tbody>
-</table>
-<p>Each reason lives in the code as a named constant, so a gap never looks like
-something unfinished.</p>
-
-<h2>How much is done</h2>
-
-<div class="bars">
-  <div class="bar done"><div class="t"><i style="width:100%"></i>
-    <span>Research — 6 agents, 8 briefs saved in the repo</span></div>
-    <div class="v">done</div></div>
-  <div class="bar done"><div class="t"><i style="width:100%"></i>
-    <span>Design spec and implementation plan</span></div>
-    <div class="v">done</div></div>
-  <div class="bar done"><div class="t"><i style="width:100%"></i>
-    <span>Phase 1 — the radar (10 tasks, 9 built in parallel)</span></div>
-    <div class="v">done</div></div>
-  <div class="bar done"><div class="t"><i style="width:100%"></i>
-    <span>Phase 2 — the dashboard, rebuilt around the gate</span></div>
-    <div class="v">done</div></div>
-  <div class="bar todo"><div class="t"><i style="width:35%"></i>
-    <span>Remote access — documented, not yet set up</span></div>
-    <div class="v">you</div></div>
-  <div class="bar todo"><div class="t"><i style="width:10%"></i>
-    <span>First real run — needs your API key</span></div>
-    <div class="v">you</div></div>
-</div>
-
-<table>
-  <thead><tr><th>Measure</th><th class="n">Before today</th>
-    <th class="n">Now</th></tr></thead>
-  <tbody>
-    <tr><td>Tests passing</td><td class="n">450</td><td class="n">627</td></tr>
-    <tr><td>Job sources</td><td class="n">3 platforms</td><td class="n">9</td></tr>
-    <tr><td>Job boards reachable</td><td class="n">28</td><td class="n">121</td></tr>
-    <tr><td>India roles reachable</td><td class="n">292</td><td class="n">775</td></tr>
-    <tr><td>Your named targets reachable</td>
-        <td class="n">0 of 7</td><td class="n">6 of 7</td></tr>
-    <tr><td>Guards on a tailored resume</td><td class="n">5</td><td class="n">6</td></tr>
-    <tr><td>Jobs in your database</td><td class="n">0</td><td class="n">7,379</td></tr>
-  </tbody>
-</table>
-
-<p>Only Goldman Sachs is still out of reach — its careers site exposes no
-fetchable endpoint. That is a recorded gap, not a category limit.</p>
-
-<h3>What you can run right now</h3>
-<pre>python jf.py eligible --bucket needs_eyeball   <span class="tick">83 real candidates</span>
-python jf.py digest                            the morning brief
-python jf.py referrals 8                       who can refer you, ranked
-python jf.py pipeline --by-channel             which channel is working
-python jf.py serve                             the dashboard</pre>
-
-<p>Your database currently holds <strong>0 eligible, 83 waiting, 7,296 ruled
-out</strong>. Zero eligible is correct, not a bug: most postings arrive without a
-description because fetching 7,000 of them would take three minutes and 48MB, and
-no model key is wired yet — so anything that does not state a years requirement
-is honestly marked "waiting" rather than guessed at.</p>
-
-<p>That 83-row shortlist contains every job I had picked out by hand hours
-earlier: <strong>OpenAI Applied AI Engineer (Delhi)</strong>, Databricks AI
-Engineer, Stripe Software Engineer ×2 (Bengaluru), GitLab AI Engineer, GitLab
-Intermediate Backend ×2, Coinbase Security Platform. Zero QA roles and zero
-Senior titles leaked through.</p>
-
-<h2>The bug that was steering you wrong</h2>
-<p class="lede">Found by running your own tool rather than reading it.</p>
-
-<p><code>jf find</code> was ranking this at the very top of your list:</p>
-<pre>87  Veeva  Associate Software Engineer - Test Automation   Hyderabad
-84  Veeva  Associate Software Engineer - Release Engineer  Hyderabad
-84  Veeva  Software Engineer - Automation Platform         Hyderabad</pre>
-
-<p>Two causes compounding. Your avoid-list had <code>qa analyst</code> but not
-<code>test automation</code>, so the penalty never fired. And "associate" counted
-as a positive early-career signal, worth +12. So a QA role scored as the ideal
-match.</p>
-
-<div class="pull warn">
-  <p><strong>Your tool was optimising for the exact career direction you are
-  trying to leave.</strong> You do AEM component QA verification at IBM and you
-  are targeting SDE and AI engineering. Same scorer, after the fix:</p>
-</div>
-
-<table>
-  <thead><tr><th>Role</th><th class="n">Before</th><th class="n">After</th></tr></thead>
-  <tbody>
-    <tr><td>Associate SWE — Test Automation</td><td class="n">87</td>
-        <td class="n"><span class="tick">0</span></td></tr>
-    <tr><td>SWE — Automation Platform</td><td class="n">84</td><td class="n">22</td></tr>
-    <tr><td>Associate Software Engineer <em>(kept its bonus)</em></td>
-        <td class="n">84</td><td class="n">84</td></tr>
-    <tr><td>Stripe SWE · GitLab AI Engineer · OpenAI Applied AI</td>
-        <td class="n">72</td><td class="n">72</td></tr>
-  </tbody>
-</table>
-
-<h2>What I got wrong</h2>
-<p class="lede">Worth knowing, because it is most of what the parallel agents
-earned their keep on.</p>
-
-<h3>Four bugs in my own plan, caught before they shipped</h3>
-<ol>
-  <li><strong>I nearly bricked your database.</strong> My plan put a new index in
-    the schema block. That block runs <em>before</em> the migration, and "create
-    table if not exists" skips an existing table — so the index would reference a
-    column that did not exist yet and <em>every single connection would
-    fail</em>, against your live 7,379 rows. Caught; your data is intact and
-    verified.</li>
-  <li><strong>I nearly broke every fallback PDF.</strong> Two LaTeX lines I
-    specified are pdfTeX-only, and your engine list keeps tectonic as a fallback
-    precisely so a worse PDF beats no PDF. Unguarded, they would have turned
-    every fallback compile into <em>no PDF at all</em>.</li>
-  <li><strong>I nearly changed your typeface.</strong> Adding <code>lmodern</code>
-    after <code>charter</code>, as my instruction read literally, would have
-    silently replaced Charter with Latin Modern across two of your resumes.</li>
-  <li><strong>I nearly dropped thirteen filter terms.</strong> A setting in
-    <code>jobfinder.yml</code> <em>replaces</em> the default list rather than
-    extending it, so my instruction would have quietly stopped filtering
-    <code>sales</code>, <code>manager</code>, <code>staff</code> and
-    <code>principal</code>.</li>
+<h2>What's left</h2>
+<h3>Only you can do these</h3>
+<ol class="steps">
+  <li><b>Put a key the gateway recognises in <code>.env</code></b>
+    <span>Then <code>python jf.py doctor --ping</code>. This unlocks both AI
+    steps and 219 waiting jobs.</span></li>
+  <li><b>Create a Telegram bot</b>
+    <span>Message @BotFather, put the token and chat id in <code>.env</code>.
+    Takes a minute. Without it the brief only prints on screen.</span></li>
+  <li><b>Turn on the daily run</b>
+    <span>Run <code>tools/install-schedule.ps1</code>. I wrote it but didn't run
+    it — scheduling tasks on your machine is your call.</span></li>
+  <li><b>Tell me whether you own a domain</b>
+    <span>If yes, a Cloudflare tunnel with sign-in. If no, Tailscale — no public
+    address at all, which is safer anyway.</span></li>
+  <li><b>Create a GitHub repository for it</b>
+    <span>The checks are ready to run on every push the moment it has somewhere
+    to push to.</span></li>
+  <li><b>Get a free Careerjet key</b>
+    <span>The widest free net for India — about 5,700 Bengaluru engineering
+    listings. It's skipped until then.</span></li>
 </ol>
 
-<h3>And one I did to you, then cleaned up</h3>
-<div class="pull bad">
-  <p><strong>I committed a secret.</strong> I backed up your <code>.env</code>
-  before editing it, and <code>.gitignore</code> covered <code>.env</code> but not
-  <code>.env.bak-*</code> — so your ICA key went into a commit. I caught it,
-  removed it from history, purged the object, and verified by scanning every
-  object in the repository for the key's actual value: <strong>zero hits</strong>.
-  The repo has never been pushed anywhere, so exposure was local only, and the key
-  is expired and being replaced regardless. The pattern is now ignored. Still my
-  error.</p>
-</div>
-
-<h3>Two stale settings that were silently breaking things</h3>
-<p>Your <code>.env</code> pointed at the ICA <strong>beta</strong> host, not the
-production one you moved to months ago — and beta carries an extra
-<code>/ica</code> path segment that production does not, so it was a silent 404
-rather than an auth error. Fixed. And your stored fit scores did not update when
-the scoring rules changed, so the QA roles stayed at the top until I rescored all
-7,379 rows.</p>
-
-<h2>What is left, and what I need from you</h2>
-
-<h3>Two things only you can do</h3>
-<ol>
-  <li><strong>Put your ICA key in <code>.env</code>, then run
-    <code>python jf.py doctor --ping</code>.</strong> That is the only command
-    that tells a valid key from an expired one — <code>doctor</code> alone just
-    sees that <em>a</em> key is present. Then
-    <code>python jf.py ica-models --grep claude</code> answers whether Opus and
-    haiku are actually offered on your gateway, rather than me guessing.</li>
-  <li><strong>Tell me whether you own a domain on Cloudflare.</strong> This
-    changes the remote-access answer. A named Cloudflare tunnel with login needs
-    a domain already in your account; your portfolio is on
-    <code>vercel.app</code>, so you may not have one. If not, <strong>Tailscale is
-    the better answer anyway</strong> — no public URL exists at all, so there is
-    nothing to find or scan.</li>
-</ol>
-
-<div class="pull bad">
-  <p><strong>Before you run any tunnel command:</strong> the one every tutorial
-  shows first, <code>cloudflared tunnel --url</code>, is a <em>quick tunnel</em>.
-  Ten seconds, no account — and <strong>no authentication whatsoever</strong>. It
-  would publish your résumé PDFs including your phone number, every application
-  you have prepared, your referral contacts, and a Tailor button that spends your
-  API credits. Full detail in <code>docs/remote-access.md</code>.</p>
-</div>
-
-<h3>Time-sensitive, and needs none of this</h3>
-<p><strong>Visa requisition REF088653W</strong>, posted 24 September,
-IN-Bengaluru: <em>"Software Engineer (1–2 years of experience in Python, GenAI,
-ML, Deep Learning)"</em>. It is <strong>1 of 45</strong>. The basic qualification
-is "Bachelor's degree, OR 3+ years" — so your degree clears it and there is no
-years knockout to trip. The preferred qualifications read like your resume:
-<em>AI agent systems — tool calling, multi-agent orchestration, memory
-systems</em>; <em>internal developer platforms, SDKs, self-service tooling</em>;
-<em>evaluation frameworks</em>.</p>
-<p>Visa's own process runs 3–5 months, so this is a Q1 2027 offer, not a November
-one. Apply anyway — it is the best-matched live requisition anyone found, and it
-costs you one evening.</p>
-<p>Also worth an hour this week: <strong>Sarvam AI</strong> has 61 open roles, 17
-engineering in Bengaluru, no hard years gate on the Forward Deployed Engineer
-track. And <code>r/developersIndia</code> posts a "Who's hiring" thread on the
-1st of every month — that is how the 3-week Zepto offer in the research
-started.</p>
-
-<h3>What I would build next, in order</h3>
-<ol>
-  <li><strong>Nothing, until the key is in and a real sweep has run.</strong>
-    Everything else is guesswork until you have seen a genuine eligible row.</li>
-  <li>A daily 08:00 scheduled scan plus the 08:30 Telegram brief — that is the
-    part that reaches you when the laptop is shut.</li>
-  <li><strong>Strip the dead keywords from your public résumé.</strong> Your
-    portfolio serves that PDF with a pinned checksum, so it needs a deliberate
-    re-selection rather than a silent edit — your call, not mine.</li>
-  <li>Goldman Sachs, if you want it: its endpoint needs finding by hand with
-    browser devtools on a live search.</li>
-</ol>
+<h3>What I'd build next</h3>
+<ul>
+  <li><strong>Fetch the full description for Workday jobs that are
+    waiting.</strong> Their lists carry none, which is why your Workday targets
+    sit at zero eligible even before the AI step.</li>
+  <li><strong>Send applied jobs to your Notion job-applications
+    database</strong> instead of keeping a second tracker in the tool. Your own
+    rule is not to build parallel structures, and this tool quietly did.</li>
+  <li><strong>Label every keyword with where it came from</strong> — stated in
+    the job description, implied by its structure, or inferred — the one idea
+    worth taking from career-ops, the open-source project you pointed me
+    at.</li>
+</ul>
 
 <footer>
-  <p>Everything here is in the repository and versioned.
-  <code>docs/research/</code> holds the eight full briefs with sources;
-  <code>docs/superpowers/specs/</code> the design and why each choice was made;
-  <code>docs/superpowers/plans/</code> the build plan;
-  <code>docs/remote-access.md</code> the two ways to reach it from your phone.
-  Every claim with a number behind it in this document is traceable to one of
-  those, or to a command you can re-run yourself.</p>
+  <p>Where each question is answered in the repository:</p>
+  <table>
+    <thead><tr><th>Question</th><th>Where the answer lives</th></tr></thead>
+    <tbody>
+      <tr><td>What are we building, and what is out of scope?</td>
+          <td><code>docs/superpowers/specs/</code>, section 1 and section 8</td></tr>
+      <tr><td>How should work on it be done?</td><td><code>CONTRIBUTING.md</code></td></tr>
+      <tr><td>How should it look?</td>
+          <td>The comment block at the top of the stylesheet in
+          <code>jobfinder/web.py</code> — there's no separate design-system
+          file yet</td></tr>
+      <tr><td>How does it connect?</td>
+          <td><code>README.md</code>, "How it works", and the spec</td></tr>
+      <tr><td>What did the research find?</td><td><code>docs/research/</code></td></tr>
+    </tbody>
+  </table>
+  <p>Every number on this page came from a command you can re-run —
+  <code>python jf.py regate</code> for the buckets,
+  <code>python jf.py doctor --ping</code> for the key, the test suite for the
+  rest.</p>
 </footer>
 
 </div></body></html>
