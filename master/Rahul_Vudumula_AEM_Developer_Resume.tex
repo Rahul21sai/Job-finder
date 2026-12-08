@@ -1,0 +1,222 @@
+%!TEX program = pdflatex
+% AEM Developer resume - Naga Sai Rahul Vudumula
+%
+% Role family: Adobe Experience Manager developer / engineer roles. There is no
+% single posting behind this file; tailor it per posting with
+%   jf tailor --resume master/Rahul_Vudumula_AEM_Developer_Resume.tex --jd <jd>
+%
+% Built on the Amazon SDE master's preamble (T1 + lmodern, glyphtounicode, single
+% column, no graphics), so the ATS rules recorded there hold here unchanged:
+%   1. pdflatex only. XeTeX emits U+FB01/U+FB02 ligature glyphs, so extraction
+%      yields "Certi<fi>ed" and exact-match parsing misses it.
+%   2. No inline \textbf mid-sentence in body bullets: it glues neighbouring
+%      tokens in the extracted text stream ("viaLLM APIs").
+%   3. Long left-hand tabular cells END in ")" or ":" so an extractor sees a
+%      printable word boundary instead of inferring one from the gap width.
+%
+% CLAIMS BOUNDARY. Every bullet is either an approved line carried over from the
+% Amazon / IBM ISDL masters, or is drawn from the candidate's own working notes
+% (component verification across releases, Figma / responsive / accessibility
+% checks, Live Copy (MSM) fix verification, the visual-comparison testing
+% repository). Components are VERIFIED, not claimed as authored, except where an
+% approved bullet already says "delivered". NOT claimed, because nothing in the
+% source material evidences it: Dispatcher, Content / Experience Fragments,
+% clientlibs, AEM as a Cloud Service / Cloud Manager, AEM Workflow models, JCR /
+% Oak queries, Adobe Target / Analytics / Launch, Edge Delivery Services. Add a
+% line for any of these only after the candidate confirms hands-on use.
+
+\documentclass[letterpaper,11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
+\usepackage{titlesec}
+\usepackage[usenames,dvipsnames]{color}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+\usepackage{xcolor}
+
+% Adjust margins
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1.0in}
+\addtolength{\topmargin}{-0.6in}
+\addtolength{\textheight}{1.45in}
+
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\tabcolsep}{0in}
+
+\hypersetup{
+  pdftitle={Naga Sai Rahul Vudumula - AEM Developer Resume},
+  pdfauthor={Naga Sai Rahul Vudumula},
+  pdfsubject={AEM Developer | Adobe Experience Manager | Java | Sling Models | HTL | OSGi},
+  pdfkeywords={AEM Developer, Adobe Experience Manager, AEM Sites, Sling Models, HTL,
+    OSGi, Java, Maven, REST APIs, JavaScript, TypeScript, React, Node.js,
+    Authoring Dialogs, Multi Site Manager, Live Copy, Cypress, Unit Testing,
+    Automated Testing, Accessibility, Agile, Scrum, Code Review, Git, GitHub,
+    Jira, Figma, CI/CD, Adobe Certified Professional, Model Context Protocol,
+    LLM},
+  pdfcreator={Naga Sai Rahul Vudumula},
+  pdfproducer={Naga Sai Rahul Vudumula},
+}
+
+% Sections formatting
+\titleformat{\section}{
+  \vspace{-8pt}
+  \scshape\raggedright\large
+}{}{0em}{}[\color{black}\titlerule \vspace{-7pt}]
+
+% Kept only because it does no harm when the inter-column gap is wide enough for
+% an extractor to infer a space anyway (short left cells like "IBM"). It is NOT
+% the fix for narrow gaps -- that is rule 3 in the header.
+\newcommand{\tsp}{~}
+
+% Custom commands
+\newcommand{\resumeItem}[1]{
+  \item\small{
+    #1 \vspace{-1pt}
+  }
+}
+
+\newcommand{\resumeSubheading}[4]{
+  \item
+    \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+      \textbf{#1} & \tsp#2 \\
+      \textit{#3} & \tsp\textit{#4} \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeSubSubheading}[2]{
+    \item
+    \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+      \textit{#1} & \tsp\textit{#2} \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeProjectHeading}[2]{
+  \item
+    \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+      \small#1 & \tsp#2 \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeSubItem}[1]{\resumeItem{#1}\vspace{-2pt}}
+
+\renewcommand{\labelitemii}{$\circ$}
+
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=*,label={},itemsep=-4pt,topsep=2pt]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=*,label=$\bullet$,itemsep=-4pt,topsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+
+% ---------- ATS text fidelity ----------
+% glyphtounicode corrects the PDF's ToUnicode map so extraction returns real
+% letters rather than the fi/fl ligature glyphs U+FB01/U+FB02 that exact-match
+% ATS keyword parsing misses. Both are pdfTeX-only primitives and
+% config.ENGINE_ORDER keeps tectonic (XeTeX) as a fallback engine, so the
+% \ifdefined guard is what stops "a slightly worse PDF" becoming "no PDF".
+% Do NOT also load cmap: it writes the same PDF structures and the reader's
+% choice between them becomes undefined.
+\ifdefined\pdfgentounicode
+  \input glyphtounicode
+  \pdfgentounicode=1
+\fi
+
+\begin{document}
+
+%----------HEADING----------
+\begin{center}
+    {\Huge \scshape Naga Sai Rahul Vudumula} \\
+    \vspace{2pt}
+    \small
+    Bengaluru, India \enspace | \enspace
+    (+91) 8919490495 \enspace | \enspace
+    \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com} \\
+    \vspace{1pt}
+    \href{https://www.linkedin.com/in/naga-sai-rahul-vudumula-93419524b/}{LinkedIn} \enspace | \enspace
+    \href{https://github.com/Rahul21sai}{GitHub} \enspace | \enspace
+    \href{https://portfolio-website-rosy-nu.vercel.app/}{Portfolio}
+\end{center}
+
+%----------SUMMARY----------
+\section{Summary}
+\resumeSubHeadingListStart
+    \resumeItem{Adobe Certified Professional (AEM Sites Developer, 90\%) and Application Developer on the IBM.com AEM platform, working in Java, Sling Models, HTL and OSGi. Built an AI Orchestrator that generates AEM components from natural-language prompts, cutting a 2--3 hour build to 30--45 minutes. Seeking an AEM Developer role.}
+\resumeItemListEnd
+
+%----------EXPERIENCE----------
+\section{Experience}
+\resumeSubHeadingListStart
+
+\resumeSubheading
+    {IBM}{Nov 2025 -- Present}
+    {Application Developer --- IBM.com Platform Engineering (Squad\_Sitewide)}{Bengaluru, India}
+    \resumeItemListStart
+        \resumeItem{Delivered reusable components and workflows on the customer-facing IBM.com AEM platform using Java, Sling Models, HTL and OSGi, owning testing and quality verification across 5 consecutive Agile sprints to keep a high-traffic global site reliable.}
+        \resumeItem{Identified the component-build bottleneck and, without waiting for a formal ask, owned the design, build and rollout of an AI-powered code Orchestrator for AEM development --- reducing a 2--3 hour manual build to 30--45 minutes.}
+        \resumeItem{Verify components across release cycles --- Leadspace, Card Group, Feature Section, Pricing table --- against Figma designs, responsive breakpoints and keyboard and ARIA accessibility; confirm fixes for Live Copy (MSM) inheritance, image-cropping and spacing regressions; contribute to a visual-comparison testing repository.}
+        \resumeItem{Proposed and shipped 2 QA automation agents on an internal Model Context Protocol platform integrating Jira, GitHub, Figma and AEM --- a ticket analyzer that cut a QA engineer's test-scope analysis from 1--2 hours to 5 minutes per ticket, plus a test-case generator.}
+        \resumeItem{Went from zero to Adobe Certified Professional, AEM Sites Developer (90\%) in the first months on the platform, then self-taught Model Context Protocol and agent design to build the QA tooling.}
+    \resumeItemListEnd
+
+\resumeSubheading
+    {Outlier}{Nov 2024 -- Jun 2025}
+    {AI Model Evaluator (contract)}{Remote}
+    \resumeItemListStart
+        \resumeItem{Evaluated and stress-tested large language model outputs, writing adversarial prompts to surface reasoning and factuality gaps and feeding structured fixes into training pipelines.}
+    \resumeItemListEnd
+
+\resumeSubHeadingListEnd
+
+%----------PROJECTS----------
+\section{Projects}
+\resumeSubHeadingListStart
+
+    \resumeProjectHeading
+    {\textbf{AI-Powered AEM Component Orchestrator} \emph{(Java, AEM, OSGi, LLM APIs, Maven)}}{IBM, 2026}
+    \resumeItemListStart
+        \resumeItem{Turns a natural-language prompt into a complete, production-ready component --- Java Sling Model, HTL markup and authoring dialog --- then runs the Maven build, removing the boilerplate every new component previously required by hand.}
+    \resumeItemListEnd
+
+    \resumeProjectHeading
+    {\textbf{PulseBLR} \emph{(Next.js, Node.js, MongoDB, LLM APIs)}}{2026}
+    \resumeItemListStart
+        \resumeItem{Independently designed, built and shipped a Bangalore tech-events platform with an auto-tagging pipeline that classifies and surfaces 800+ events from noisy multi-source data, plus digest emails and calendar sync.}
+    \resumeItemListEnd
+
+\resumeSubHeadingListEnd
+
+%----------TECHNICAL SKILLS----------
+\section{Technical Skills}
+\resumeSubHeadingListStart
+    \resumeSubItem{\textbf{AEM:}\tsp AEM Sites, Sling Models, HTL, OSGi, Maven, Authoring Dialogs, Component Development and Verification, Multi Site Manager (Live Copy)}
+    \resumeSubItem{\textbf{Languages:}\tsp Java, JavaScript, TypeScript, Python, SQL}
+    \resumeSubItem{\textbf{Web and APIs:}\tsp REST APIs, React, Node.js, Next.js, HTML, CSS}
+    \resumeSubItem{\textbf{Testing and Delivery:}\tsp Unit Testing, Automated Testing, Cypress, Visual Comparison Testing, Accessibility Verification, Agile / Scrum, Code Review, CI/CD}
+    \resumeSubItem{\textbf{AI Tooling:}\tsp LLM APIs, Model Context Protocol, Prompt Engineering, RAG, LangChain}
+    \resumeSubItem{\textbf{Cloud, Data and Tools:}\tsp AWS, Docker, Git, GitHub, Jira, Figma, MongoDB, PostgreSQL}
+\resumeSubHeadingListEnd
+
+%----------ACHIEVEMENTS----------
+\section{Achievements \& Certifications}
+\resumeSubHeadingListStart
+    \resumeSubItem{\textbf{Certified:}\tsp Adobe Certified Professional, AEM Sites Developer (90\%) \;$\cdot$\; AWS Certified Cloud Practitioner \;$\cdot$\; IBM Generative \& Agentic AI Foundation}
+    \resumeSubItem{\textbf{Claude Certified (Anthropic, 2026):}\tsp Architect --- Professional \;$\cdot$\; Architect --- Foundations \;$\cdot$\; Developer --- Foundations \;$\cdot$\; Associate --- Foundations}
+    \resumeSubItem{\textbf{Rank 17 of 3,062,}\tsp HackerRank Orchestrate, September 2026 edition, building and deploying an AI agent \;$\cdot$\; \textbf{6th Place,}\tsp Google PromptWars \;$\cdot$\; \textbf{Top 1,000 builders in India,}\tsp OpenAI $\times$ Outskill AI Builders Hackathon}
+    \resumeSubItem{\textbf{Technical Lead,}\tsp Computer Society of India (VIT-AP) --- ran workshops training 100+ students and grew coding-competition participation by 50\% \;$\cdot$\; \textbf{Best Paper,}\tsp ICOECA 2024}
+\resumeSubHeadingListEnd
+
+%----------EDUCATION----------
+\section{Education}
+\resumeSubHeadingListStart
+    \resumeSubheading
+    {Vellore Institute of Technology --- AP}{(2021 -- 2025)}
+    {B.Tech in Computer Science and Engineering (AI and Machine Learning)}{CGPA: 8.98/10.0}
+\resumeSubHeadingListEnd
+
+\end{document}

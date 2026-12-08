@@ -1,157 +1,169 @@
 %!TEX program = pdflatex
-\documentclass[11pt,letterpaper]{article}
-
-% ---------- Packages ----------
-\usepackage[margin=0.58in,top=0.32in,bottom=0.3in]{geometry}
-% lmodern BEFORE charter on purpose. charter sets \rmdefault, so the serif face
-% stays Charter exactly as before; lmodern only replaces the OT1 bitmap
-% Computer Modern fallbacks for \texttt and math with T1 Type1 scalable ones,
-% which is what \texttt{TEAM\_STYLE.md} below is rendered in. Loading it AFTER
-% charter would silently change the whole document's typeface.
-\usepackage{lmodern}
-\usepackage{charter}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
-\usepackage{enumitem}
+\documentclass[letterpaper,11pt]{article}
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
 \usepackage{titlesec}
-\usepackage{xcolor}
-\usepackage{hyperref}
+\usepackage[usenames,dvipsnames]{color}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
 \usepackage{tabularx}
+\usepackage{xcolor}
 
-\definecolor{accent}{HTML}{1B4F72}
+% Adjust margins
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1.0in}
+\addtolength{\topmargin}{-0.5in}
+\addtolength{\textheight}{1.3in}
 
-\hypersetup{
-  colorlinks=true,
-  urlcolor=accent,
-  linkcolor=accent,
-  pdftitle={Naga Sai Rahul Vudumula - Resume},
-  pdfauthor={Naga Sai Rahul Vudumula}
-}
-
-\pagestyle{empty}
+\urlstyle{same}
 \raggedbottom
 \raggedright
+\setlength{\tabcolsep}{0in}
 
-% ---------- Section formatting ----------
-\titleformat{\section}
-  {\large\bfseries\color{accent}}
-  {}{0em}{}
-  [\vspace{-2pt}\titlerule\vspace{2pt}]
-\titlespacing*{\section}{0pt}{7pt}{3pt}
-
-% ---------- Custom commands ----------
-\newcommand{\role}[4]{%
-  \textbf{#1} \hfill \textit{#2} \\
-  \textit{#3} \hfill \textit{#4}
-}
-
-\newcommand{\proj}[3]{%
-  \textbf{#1} \; {\small #2} \hfill \textit{\small #3}
-}
-
-\setlist[itemize]{leftmargin=14pt, itemsep=0pt, topsep=1pt, parsep=0pt, partopsep=0pt}
-
-\newcommand{\sep}{\; \textcolor{gray}{|} \;}
+% Sections formatting
+\titleformat{\section}{
+  \vspace{-8pt}
+  \scshape\raggedright\large
+}{}{0em}{}[\color{black}\titlerule \vspace{-7pt}]
 
 % ---------- ATS text fidelity ----------
-% glyphtounicode corrects the PDF's ToUnicode map so extraction returns real
-% letters rather than the fi/fl ligature glyphs U+FB01/U+FB02 that exact-match
-% ATS keyword parsing misses. Both are pdfTeX-only primitives and
-% config.ENGINE_ORDER keeps tectonic (XeTeX) as a fallback engine, so the
-% \ifdefined guard is what stops "a slightly worse PDF" becoming "no PDF".
-% Do NOT also load cmap: it writes the same PDF structures and the reader's
+% glyphtounicode corrects the PDF's ToUnicode map so text extraction returns
+% real letters rather than the fi/fl ligature glyphs U+FB01/U+FB02 that
+% exact-match ATS keyword parsing misses. Computer Modern (this document's
+% default face) emits those ligatures, so without this an ATS reads "cient"
+% for "efficient". Both are pdfTeX-only primitives; the \ifdefined guard keeps
+% a non-pdfTeX engine from erroring instead of just producing a slightly worse
+% PDF. Do NOT also load cmap: it writes the same structures and the reader's
 % choice between them becomes undefined.
 \ifdefined\pdfgentounicode
   \input glyphtounicode
   \pdfgentounicode=1
 \fi
 
+% Custom commands
+\newcommand{\resumeItem}[1]{
+  \item\small{
+    #1 \vspace{-1pt}
+  }
+}
+
+\newcommand{\resumeSubheading}[4]{
+  \item
+    \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+      \textbf{#1} & #2 \\
+      \textit{#3} & \textit{#4} \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeProjectHeading}[2]{
+  \item
+    \begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}
+      \small#1 & #2 \\
+    \end{tabular*}\vspace{-4pt}
+}
+
+\newcommand{\resumeSubItem}[1]{\resumeItem{#1}\vspace{-2pt}}
+
+\renewcommand{\labelitemii}{$\circ$}
+
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=*,label={},itemsep=-4pt,topsep=2pt]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=*,label=$\bullet$,itemsep=-4pt,topsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+
 \begin{document}
 
-% ---------- Header ----------
+%----------HEADING----------
 \begin{center}
-  {\Huge \textbf{Naga Sai Rahul Vudumula}} \\[5pt]
-  \small
-  +91 8919490495
-  \sep \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com}
-  \sep \href{https://linkedin.com/in/naga-sai-rahul-vudumula-93419524b}{linkedin.com/in/naga-sai-rahul-vudumula} \\[3pt]
-  \href{https://github.com/Rahul21sai}{github.com/Rahul21sai}
-  \sep \href{https://portfolio-website-rosy-nu.vercel.app}{portfolio-website-rosy-nu.vercel.app}
-  \sep Bengaluru, India
+    {\Huge \scshape Naga Sai Rahul Vudumula} \\
+    \vspace{2pt}
+    \small
+    Bengaluru, India \enspace | \enspace (+91) 8919490495 \enspace | \enspace
+    \href{mailto:nagasairahulvudumula@gmail.com}{nagasairahulvudumula@gmail.com} \\
+    \vspace{1pt}
+    \href{https://www.linkedin.com/in/naga-sai-rahul-vudumula-93419524b/}{LinkedIn} \enspace | \enspace
+    \href{https://github.com/Rahul21sai}{GitHub} \enspace | \enspace
+    \href{https://portfolio-website-rosy-nu.vercel.app/}{Portfolio}
 \end{center}
 
-\vspace{1pt}
-\begin{center}
-\small\itshape
-AI/ML engineer and full-stack developer building at the intersection of LLM tooling and production software --- \#62 at HackerRank Orchestrate 2026, top finisher across three national AI hackathons.
-\end{center}
+%----------SUMMARY----------
+\section{Summary}
+\resumeSubHeadingListStart
+    \resumeItem{Software engineer at IBM building customer-facing platform features in Java and Python on IBM.com, and taking self-proposed internal developer tooling from idea to rollout. Rank 17 of 3,062 at HackerRank Orchestrate 2026.}
+\resumeItemListEnd
 
-% ---------- Education ----------
-\section*{Education}
-\role{Vellore Institute of Technology -- AP}{Nov 2025}{B.Tech, Computer Science \& Engineering (AI/ML Specialization) --- CGPA: 8.98/10.0}{}
+%----------EXPERIENCE----------
+\section{Experience}
+\resumeSubHeadingListStart
+\resumeSubheading
+    {IBM}{Nov 2025 -- Present}
+    {Application Developer -- IBM.com Platform Engineering (Squad\_Sitewide)}{Bengaluru, India}
+    \resumeItemListStart
+        \resumeItem{Analyze requirements, then design and ship reusable Java components and workflows (Sling Models, HTL, OSGi) for the high-traffic, customer-facing IBM.com platform, owning quality verification, problem determination and defect resolution across 5 consecutive Agile sprints.}
+        \resumeItem{Identified the component-build bottleneck and owned the design, build and rollout of an AI-powered code Orchestrator for AEM, reducing a 2--3 hour manual build to 30--45 minutes.}
+        \resumeItem{Proposed and shipped 2 QA automation agents on IBM's internal Model Context Protocol platform, integrating Jira, GitHub, Figma and AEM over REST APIs --- a ticket analyzer that cut test-scope analysis from 1--2 hours to 5 minutes per ticket, plus an automated test-case generator.}
+        \resumeItem{Learned an unfamiliar enterprise stack from zero to Adobe Certified Professional (90\%) in the first months, then self-taught the Model Context Protocol and agent design to build the QA tooling --- adding four Anthropic Claude certifications in 2026, including Architect (Professional).}
+    \resumeItemListEnd
+    \resumeSubheading
+    {Outlier}{Nov 2024 -- Jun 2025}
+    {AI Model Evaluator (contract)}{Remote}
+    \resumeItemListStart
+        \resumeItem{Evaluated and stress-tested large language model outputs against structured rubrics across concurrent projects, writing adversarial prompts to surface reasoning and factuality gaps and feeding labelled corrections into training pipelines.}
+    \resumeItemListEnd
+\resumeSubHeadingListEnd
 
-\vspace{-2pt}
+%----------PROJECTS----------
+\section{Projects}
+\resumeSubHeadingListStart
+    \resumeProjectHeading
+    {\textbf{AI-Powered AEM Component Orchestrator} $|$ \emph{Java, AEM, OSGi, LLM APIs, Maven}}{IBM, 2026}
+    \resumeItemListStart
+        \resumeItem{Turns a natural-language prompt into a complete, production-ready component --- Java Sling Model, HTL markup and authoring dialog --- then runs the Maven build, removing the boilerplate every new component previously required by hand.}
+    \resumeItemListEnd
 
-% ---------- Experience ----------
-\section*{Experience}
+    \resumeProjectHeading
+    {\textbf{PulseBLR} $|$ \emph{Next.js, Node.js, MongoDB, LLM APIs}}{2026}
+    \resumeItemListStart
+        \resumeItem{Independently built a Bangalore tech-events platform: a pipeline that integrates, cleanses and shapes noisy multi-source data, an LLM auto-tagging stage that classifies and surfaces 800+ events, plus digest emails and calendar sync.}
+    \resumeItemListEnd
 
-\role{IBM --- Application Developer, Full-Stack (Adobe Experience Manager)}{Nov 2025 -- Present}{Squad\_Sitewide, IBM.com Platform Engineering}{Bengaluru, India}
-\begin{itemize}
-  \item Build and ship reusable components, templates, and workflows for the IBM.com platform using \textbf{Sling Models, HTL, and OSGi}, collaborating cross-functionally to deliver high-quality digital experiences.
-  \item Designed and built an \textbf{AI-powered AEM Orchestrator} that generates HTL + Sling Model component code from LLM prompts with automated Maven builds, cutting manual component scaffolding time.
-  \item Contribute to an internal \textbf{AI tooling initiative} built on IBM's "Bob" MCP system, integrating Jira, GitHub, Figma, and AEM via the Model Context Protocol to streamline developer workflows.
-\end{itemize}
+    \resumeProjectHeading
+    {\textbf{Deep Learning Image Generation Research} $|$ \emph{Python, TensorFlow, GANs}}{Best Paper, ICOECA 2024}
+    \resumeItemListStart
+        \resumeItem{Designed, trained and tuned generative adversarial networks for image generation and style transfer with custom loss functions; published two papers and awarded Best Paper.}
+    \resumeItemListEnd
+\resumeSubHeadingListEnd
 
-\vspace{3pt}
-\role{Outlier --- AI Model Contributor (LLM Evaluator)}{Nov 2024 -- Jun 2025}{Remote}{}
-\begin{itemize}
-  \item Trained and rubric-evaluated Large Language Model outputs across multiple concurrent projects, improving reasoning quality, factuality, and response alignment.
-  \item Delivered structured feedback into model training pipelines while maintaining consistent quality standards under deadline pressure.
-\end{itemize}
+%----------TECHNICAL SKILLS----------
+\section{Technical Skills}
+\resumeSubHeadingListStart
+    \resumeSubItem{\textbf{Languages}: Java, Python, JavaScript, TypeScript, SQL}
+    \resumeSubItem{\textbf{Computer Science}: Data Structures, Algorithms, System Design, Object-Oriented Programming, Operating Systems}
+    \resumeSubItem{\textbf{Backend \& Web}: REST APIs, Node.js, Flask, OSGi, Sling Models, HTL, React, Next.js}
+    \resumeSubItem{\textbf{AI \& Machine Learning}: LLMs, Generative AI, RAG, LangChain, Model Context Protocol, Prompt Engineering, TensorFlow, PyTorch, NLP}
+    \resumeSubItem{\textbf{Testing \& Delivery}: Unit Testing, Automated Testing, Cypress, Agile / Scrum, Code Review, CI/CD}
+    \resumeSubItem{\textbf{Cloud, Data \& Tools}: AWS, Docker, Git, GitHub, Maven, Jira, MongoDB, PostgreSQL}
+\resumeSubHeadingListEnd
 
-\vspace{-2pt}
+%----------ACHIEVEMENTS----------
+\section{Achievements \& Certifications}
+\resumeSubHeadingListStart
+    \resumeItem{\textbf{Rank 17 of 3,062}, HackerRank Orchestrate (Sep 2026) $\cdot$ \textbf{Rank 62 of 15,000+} (Aug 2026) --- building and deploying an AI agent}
+    \resumeItem{\textbf{6th Place}, Google PromptWars $\cdot$ \textbf{Top 1,000 builders in India}, OpenAI $\times$ Outskill AI Builders Hackathon $\cdot$ 2026 IBMer watsonx Challenge}
+    \resumeItem{\textbf{Technical Lead}, Computer Society of India (VIT-AP) --- ran workshops training 100+ students and grew coding-competition participation by 50\%}
+    \resumeItem{\textbf{Claude Certified} (Anthropic, 2026): Architect Professional, Architect Foundations, Developer, Associate}
+    \resumeItem{Adobe Certified Professional AEM Sites Developer (90\%) $\cdot$ AWS Certified Cloud Practitioner $\cdot$ IBM Generative \& Agentic AI Foundation $\cdot$ IBM Enterprise Design Thinking Practitioner}
+\resumeSubHeadingListEnd
 
-% ---------- Projects ----------
-\section*{Projects}
-
-\proj{ReviewMind}{--- Python, GitHub API, OpenAI Codex}{Top 1000, OpenAI $\times$ Outskill AI Builders Hackathon}
-\begin{itemize}
-  \item Built a feedback-driven PR review agent that auto-generates fix PRs via Codex and a repo-mined \texttt{TEAM\_STYLE.md} style guide, cutting manual review cycles.
-\end{itemize}
-
-\vspace{3pt}
-\proj{WanderlustAI}{--- React.js, Node.js, LLM APIs}{6th Place, Google PromptWars In-Person}
-\begin{itemize}
-  \item Placed 6th at Google's offline city hackathon (Hack2Skill $\times$ Google for Developers) with an AI-driven travel itinerary planning agent built in a 24-hour sprint. \href{https://github.com/Rahul21sai/Prompt-Wars-Warmup}{github.com/Rahul21sai/Prompt-Wars-Warmup}
-\end{itemize}
-
-\vspace{3pt}
-\proj{PulseBLR}{--- Next.js, MongoDB, LLM APIs}{Independent Project}
-\begin{itemize}
-  \item Solo-built a full-stack Bangalore tech-events aggregator with an LLM-based auto-tagging pipeline that classifies and surfaces 800+ community events.
-\end{itemize}
-
-\vspace{-2pt}
-
-% ---------- Skills ----------
-\section*{Technical Skills}
-\begin{tabularx}{\textwidth}{@{}l X@{}}
-  \textbf{Languages:} & Java, Python, JavaScript \\[2pt]
-  \textbf{AI / ML:} & LLMs, Prompt Engineering, LangChain, RAG, MCP (Model Context Protocol), NLP, Deep Learning, TensorFlow, PyTorch \\[2pt]
-  \textbf{Full-Stack:} & React.js, Node.js, AEM (HTL / Sling / OSGi), REST APIs \\[2pt]
-  \textbf{Cloud \& Tools:} & AWS, Git, GitHub, Maven \\[2pt]
-  \textbf{Databases:} & MongoDB, PostgreSQL, SQL, Vector DBs \\
-\end{tabularx}
-
-\vspace{-2pt}
-
-% ---------- Achievements ----------
-\section*{Achievements, Leadership \& Certifications}
-\begin{itemize}
-  \item \textbf{\#62}, HackerRank Orchestrate --- August 2026 Edition (24-hour AI build challenge, Bengaluru)
-  \item \textbf{Best Paper Award}, ICOECA 2024 --- GAN-based deep learning research; book chapter, \textit{AI-Powered Tsunami Early Warning Systems}, 2024
-  \item \textbf{Technical Lead, Computer Society of India} --- ran workshops for 100+ students and organized hackathons that grew competition participation
-  \item AWS Certified Cloud Practitioner \;$\cdot$\; IBM Generative \& Agentic AI Foundation \;$\cdot$\; Adobe AEM Sites Developer
-\end{itemize}
+%----------EDUCATION----------
+\section{Education}
+\resumeSubHeadingListStart
+    \resumeSubheading
+    {Vellore Institute of Technology -- AP}{2021 -- 2025}
+    {B.Tech in Computer Science and Engineering (AI \& Machine Learning)}{CGPA: 8.98/10.0}
+\resumeSubHeadingListEnd
 
 \end{document}
