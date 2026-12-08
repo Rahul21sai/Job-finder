@@ -89,7 +89,8 @@ def _build_classifier():
                 retries=1,
             )
         except llm.LLMError as exc:
-            if llm.looks_like_auth_error(str(exc)):
+            if (isinstance(exc, llm.CredentialRejected)
+                    or llm.looks_like_auth_error(str(exc))):
                 tripped["why"] = (f"classifier disabled for this run after a "
                                   f"credential failure: {exc}")
             raise
@@ -164,7 +165,7 @@ def _explain_gateway_error(text: str) -> str:
                 "ICA -> Settings -> API Keys ->\n          ICA APIs, on the same "
                 f"host as ICA_BASE_URL ({config.PROVIDERS['ica']['base_url']}).")
     if "developer api key has expired" in lowered:
-        return ("The key is real but has aged out. Regenerate it in ICA -> "
+        return ("The key has aged out. To regenerate the expired key, go to ICA -> "
                 "Settings -> API Keys.")
     if "invalid icakey" in lowered:
         return "The key is empty or malformed - check .env for a truncated paste."
@@ -216,17 +217,19 @@ def cmd_doctor(args) -> int:
             llm.call_llm("Reply with the single word OK.", "Say OK.",
                          max_tokens=16, retries=1)
             print("    ok    credential works")
+        except llm.GatewayThrottled:
+            print("    WAIT  gateway throttling. No credential rejection reported.")
+            problems.append("try --ping later when the rate limit clears")
         except llm.LLMError as exc:
-            first = str(exc).splitlines()
-            detail = next((ln for ln in first if "error" in ln.lower()),
-                          first[0] if first else "")
-            print(f"    FAIL  {detail.strip()[:110]}")
             meaning = _explain_gateway_error(str(exc))
-            if meaning:
-                print(f"          {meaning}")
-            problems.append(
-                f"{config.DEFAULT_PROVIDER} credential is present but the "
-                f"provider rejected it — regenerate the key")
+            if isinstance(exc, llm.CredentialRejected) or meaning:
+                print("    FAIL  credential rejected or access denied")
+                if meaning:
+                    print(f"          {meaning}")
+                problems.append(f"check {config.DEFAULT_PROVIDER} credentials and permissions")
+            else:
+                print("    FAIL  could not verify the credential")
+                problems.append("check the provider connection and configuration")
     else:
         print("    ..    add --ping to verify the key with one live call "
               "(catches expired keys)")
@@ -518,7 +521,7 @@ def cmd_regate(args) -> int:
     with store.session() as conn:
         rows = conn.execute(
             "SELECT id, source, company, title, location, url, description, "
-            "posted_at, eligibility, assessed_at FROM jobs").fetchall()
+            "posted_at, workplace_type, eligibility, assessed_at FROM jobs").fetchall()
     if not rows:
         print("\n  nothing stored yet - run `jf find` first.\n")
         return 0
@@ -531,7 +534,7 @@ def cmd_regate(args) -> int:
             source=row["source"], company=row["company"], title=row["title"],
             location=row["location"] or "", url=row["url"] or "",
             description=row["description"] or "",
-            posted_at=row["posted_at"] or "")
+            posted_at=row["posted_at"] or "", workplace_type=row["workplace_type"] or "")
         posting.fit_score, posting.fit_reasons = scoring.fit_score(
             posting, profile)
         postings.append(posting)

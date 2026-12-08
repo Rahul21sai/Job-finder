@@ -202,8 +202,10 @@ def amazon(query: str,
     out: list[JobPosting] = []
     for job in payload.get("jobs") or []:
         path = job.get("job_path") or ""
+        number = re.search(r"/jobs/(\d+)(?:/|$)", path)
         out.append(JobPosting(
             source="amazon",
+            req_id=number[1] if number else str(job.get("id_icims") or ""),
             company="Amazon",
             title=job.get("title", ""),
             location=job.get("location", ""),
@@ -254,6 +256,7 @@ def apple(query: str, location_id: str = APPLE_INDIA_LOCATION, *,
         position_id = str(job.get("positionId") or "")
         out.append(JobPosting(
             source="apple",
+            board_posting_id=position_id,
             company="Apple",
             title=job.get("postingTitle", ""),
             location=_apple_location(job.get("locations")),
@@ -344,6 +347,7 @@ def atlassian() -> list[JobPosting]:
             continue
         out.append(JobPosting(
             source="atlassian",
+            board_posting_id=str(job.get("id") or ""),
             company="Atlassian",
             title=job.get("title", ""),
             location=location,
@@ -396,6 +400,7 @@ def amd(query: str, location: str = AMD_DEFAULT_LOCATION, *,
                 continue
             out.append(JobPosting(
                 source="amd",
+                req_id=str(data.get("req_id") or ""),
                 company="AMD",
                 title=data.get("title", ""),
                 location=_amd_location(data),

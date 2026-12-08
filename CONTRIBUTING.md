@@ -49,15 +49,7 @@ fixture that reads it.
 CI runs the same command on push and pull request (`.github/workflows/tests.yml`)
 with no secrets, because none are needed.
 
-**One known wart.** `.env` is gitignored and sets `JF_PROVIDER=ica`, so
-`config.DEFAULT_PROVIDER` is `"ica"` locally but falls back to `"anthropic"` on a
-clean checkout. The `client` fixture in `tests/test_web.py` stubs only
-`ICA_API_KEY`, so on a machine without `.env`,
-`TestStatus::test_reports_the_same_facts_as_doctor` fails on `key_ok`. The
-workflow sets `JF_PROVIDER: ica` to paper over it. The real fix is for that
-fixture to pin the provider the way `tests/test_cli.py` already does
-(`monkeypatch.setattr(config, "DEFAULT_PROVIDER", ...)`), which would let the
-workflow drop the variable entirely.
+Provider fixtures pin their configuration so a clean checkout can run the tests without a private environment file.
 
 ## Two rules that are not negotiable
 

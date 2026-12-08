@@ -84,3 +84,11 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests/ -q
+
+      - name: Run application-assistant tests including a real browser fixture
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export CHROMIUM="$(command -v google-chrome)"
+          test -x "$CHROMIUM"
+          node --test tools/apply-assist/tests/*.mjs

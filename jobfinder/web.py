@@ -20,8 +20,14 @@ from . import (compiler, config, eligibility, llm, notify, referrals, scoring,
 from .discover import manual, run_sources
 from .discover.base import dedupe
 from .profile import load_profile
+from .leads import router as leads_router
+from .market_web import router as market_router
+from .tracker_web import router as tracker_router
 
 app = FastAPI(title="Job Finder")
+app.include_router(leads_router)
+app.include_router(market_router)
+app.include_router(tracker_router)
 
 # Long-running work (a find sweep, a tailor) is pushed to a thread so the page
 # stays responsive; progress is polled from /api/task.
@@ -50,6 +56,7 @@ def api_status():
     with store.session() as conn:
         jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         apps = conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0]
+        sent = sum(int(r["sent"] or 0) for r in store.channel_funnel(conn))
     return {
         "engine": engine.kind if engine else None,
         "engine_path": engine.path if engine else None,
@@ -61,6 +68,7 @@ def api_status():
         "master": profile.master_tex_path,
         "jobs": jobs,
         "applications": apps,
+        "sent": sent,
         "boards": (len(config.GREENHOUSE_BOARDS) + len(config.LEVER_BOARDS)
                    + len(config.ASHBY_BOARDS)),
     }
@@ -846,6 +854,12 @@ _PAGE = r"""<!doctype html>
         <button class="act" id="bDigest">Show the daily brief</button>
         <button class="act" id="bSend" disabled>Send to Telegram</button>
       </div>
+      <div class="acts" aria-label="Workspace tools" style="margin-top:12px;flex-wrap:wrap">
+        <a class="act" href="/markets">Browse job markets</a>
+        <a class="act" href="/leads">Research inbox</a>
+        <a class="act" href="/outreach">Outreach and referrals</a>
+        <a class="act" href="/tracker">Application tracker</a>
+      </div>
       <div id="digestBox" style="display:none;margin-top:18px"></div>
     </div>
     <div id="gEligible" class="group g-eligible"></div>
@@ -919,6 +933,7 @@ _PAGE = r"""<!doctype html>
   </section>
 
   <section id="pipeline">
+    <p><a class="act" href="/tracker">Record submissions, follow-ups and export to Excel</a></p>
     <p class="lede">What went out, how it got there, and what came back. The
       channel column is the one worth reading: it is the difference between
       <b>6.4%</b> and <b>0.18%</b>.</p>
@@ -940,8 +955,8 @@ _PAGE = r"""<!doctype html>
     </div>
     <div class="block">
       <h2>Every application, prepared or sent</h2>
-      <p class="note">A row with no sent date is a PDF on disk and nothing
-        more, so it stays out of the funnel above.</p>
+      <p class="note">Saved postings and prepared resumes stay out of the sent count until
+        you record a submission. Earlier records can lack a submission date.</p>
       <div id="appsBox"></div>
     </div>
   </section>
@@ -1015,7 +1030,7 @@ async function status(){
   bar.innerHTML =
     `<span><b class="n">${num(s.jobs)}</b> jobs tracked</span>`
   + `<span>from <b class="n">${num(s.boards)}</b> job boards</span>`
-  + `<span><b class="n">${num(s.applications)}</b> applications sent</span>`
+  + `<span><b class="n">${num(s.sent)}</b> applications sent</span>`
   + faults.join('');
 }
 
@@ -1077,7 +1092,7 @@ async function board(){
       <td class="muted">${esc(j.source)}</td>
       <td class="acts-cell">${j.url ? `<a class="open" href="${esc(j.url)}"
         target="_blank" rel="noopener">Open</a> ` : ''}<button class="mini"
-        data-open="${j.id}">Resume</button></td>
+        data-open="${j.id}">Resume</button> <a class="open" href="/tracker?job_id=${j.id}#record">Track</a></td>
     </tr>`).join(''), 'wide');
 
   const total = matched[bucket];
@@ -1361,10 +1376,7 @@ async function pipeline(){
         <td class="muted">${a.channel
           ? esc(CHANNEL_NAMES[a.channel] || a.channel) : 'not recorded'}</td>
         <td class="num">${a.coverage != null ? a.coverage + '%' : '&ndash;'}</td>
-        <td><select aria-label="Outcome for ${esc(a.company)}"
-          onchange="setOutcome(${a.id}, this.value)">${OUTCOMES.map(o =>
-            `<option${o === a.outcome ? ' selected' : ''}>${o}</option>`)
-            .join('')}</select></td>
+        <td><a href="/tracker?id=${a.id}#record">${esc(a.outcome)}</a></td>
         <td>${a.pdf ? `<a class="open" href="/api/pdf/${a.id}"
           target="_blank">PDF</a>` : ''}</td></tr>`).join(''), 'wide')
     : `<div class="none">
@@ -1374,11 +1386,6 @@ async function pipeline(){
         submit it. Tailoring from this page records a prepared row too.</p>
         </div>`;
   channels();
-}
-
-async function setOutcome(id, outcome){
-  await post('/api/outcome', {application_id: id, outcome});
-  channels(); market();
 }
 
 // ── the market ──────────────────────────────────────────────────────────────
@@ -1475,6 +1482,7 @@ function reqRow(r, showWhy){
       ${open}
       <button class="mini" data-ref="${r.id}">Find a referral</button>
       <button class="mini" data-tailor="${r.id}">Tailor my resume</button>
+      <a class="open" href="/tracker?job_id=${r.id}#record">Track this job</a>
     </div>
   </div>`;
 }

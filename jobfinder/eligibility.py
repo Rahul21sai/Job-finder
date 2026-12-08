@@ -48,6 +48,7 @@ from datetime import date, datetime
 # "Remote - United States" as restricted and bare "Remote" as unrestricted, and
 # two copies of that filler-word list would eventually disagree about the same
 # location string.
+from .market import market_area, work_location
 from .scoring import _remote_region
 
 BANDS = ("NEW_GRAD", "ZERO_TO_TWO", "TWO_TO_FOUR", "FOUR_PLUS", "SENIOR",
@@ -381,6 +382,10 @@ def _plain(reason: str) -> tuple[str, str, str] | None:
     if low.startswith("remote but restricted"):
         where = raw.split("restricted to", 1)[1].strip(" .:")
         return "fail", "location", f"Remote, but only from {where}"
+    if low.startswith("remote country unclear"):
+        return "unsure", "location", "Check which countries can work remotely"
+    if low.startswith("remote location includes india"):
+        return "pass", "location", "Remote location includes India"
     if low.startswith("remote, region"):
         return "pass", "location", "Remote, no country restriction"
     if low.startswith("location outside targets"):
@@ -752,7 +757,7 @@ def _location_ok(job, profile) -> tuple[str, str]:
     (Workday list payloads often omit it), so it is an unknown and goes to a
     human, exactly like an unreadable title.
     """
-    location = _normalise(getattr(job, "location", "") or "").lower()
+    location = _normalise(work_location(job)).lower()
     places = [p for p in setting(profile, "locations", []) or []
               if (p or "").strip().lower() != "remote"]
     if not location:
@@ -766,10 +771,20 @@ def _location_ok(job, profile) -> tuple[str, str]:
         # count is not a location, so it is an unknown.
         return _UNSURE, (f"posting lists {location} without naming them; "
                          f"needs a human read")
+    # A remote job can name no country at all, a region with uncertain payroll
+    # coverage, or an explicit work-from-anywhere policy. Preserve this
+    # distinction in the gate as well as the market explorer.
+    area = market_area(location, getattr(job, "description", ""))
+    if area == "remote_unknown":
+        return _UNSURE, "remote country unclear; check allowed work locations"
+    if area == "remote_india" and any(_tokens(p) == "india" for p in places):
+        return _OK, "remote location includes India"
+    if area in ("remote_us", "remote_other") and not _remote_region(location):
+        return _UNSURE, "remote country unclear; check residence requirements in the description"
     if any(_has_token(_tokens(location), _tokens(place)) for place in places
            if _tokens(place)):
         return _OK, f"location matches: {getattr(job, 'location', '')}"
-    if "remote" in location:
+    if area.startswith("remote_"):
         region = _remote_region(location)
         if region:
             return _FAIL, f"remote but restricted to {region}"
