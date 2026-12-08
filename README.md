@@ -15,14 +15,10 @@ python jf.py apply 42
 
 ## Status
 
-<!-- PLACEHOLDER: replace OWNER/REPO in the two badge URLs below with the real
-     GitHub path (e.g. Rahul21sai/job-finder) once this repo has a remote. It
-     has never been pushed, so until then the tests badge renders "repo not
-     found" — that is a missing remote, not a failing build. -->
-[![tests](https://github.com/OWNER/REPO/actions/workflows/tests.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/tests.yml)
+[![tests](https://github.com/Rahul21sai/Job-finder/actions/workflows/tests.yml/badge.svg)](https://github.com/Rahul21sai/Job-finder/actions/workflows/tests.yml)
 [![python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/downloads/)
 
-**693 tests, all passing**, no network and no API spend.
+**850 tests, all passing**, no network and no API spend.
 
 CI runs the full suite on every push and pull request
 ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) with **no
@@ -385,7 +381,7 @@ not do" above for the evidence, not just the policy.
 .venv/Scripts/python.exe -m pytest tests/ -q
 ```
 
-693 tests, ~35 seconds, no network and no API spend.
+850 tests, about a minute, no network and no API spend.
 
 | File | Covers |
 |---|---|
