@@ -14,11 +14,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
+from .discover.base import employer_identity, from_employer, posting_url_alias
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint   TEXT UNIQUE NOT NULL,
+    identity_url  TEXT,
     source        TEXT NOT NULL,
     company       TEXT NOT NULL,
     title         TEXT NOT NULL,
@@ -26,6 +28,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     url           TEXT,
     description   TEXT,
     posted_at     TEXT,
+    first_published TEXT,
+    annual_base_min REAL,
+    annual_base_currency TEXT,
+    workplace_type TEXT,
     fit_score     REAL,
     fit_reasons   TEXT,
     status        TEXT NOT NULL DEFAULT 'new',
@@ -90,6 +96,11 @@ ELIGIBILITY_BUCKETS = ("eligible", "needs_eyeball", "rejected")
 # renamed or recreated.
 NEW_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "jobs": (
+        ("identity_url", "TEXT"),
+        ("first_published", "TEXT"),
+        ("annual_base_min", "REAL"),
+        ("annual_base_currency", "TEXT"),
+        ("workplace_type", "TEXT"),
         ("eligibility", "TEXT"),
         ("eligibility_reasons", "TEXT"),
         ("assessed_at", "TEXT"),
@@ -135,6 +146,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
+                if table == "jobs" and name == "identity_url":
+                    legacy = conn.execute("SELECT id,url FROM jobs").fetchall()
+                    conn.executemany("UPDATE jobs SET identity_url=? WHERE id=?",
+                                     ((posting_url_alias(url) or None, jid) for jid, url in legacy))
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_identity_url ON jobs(identity_url)")
     # Only safe once the column above exists, which is why it is not in SCHEMA.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_eligibility "
                  "ON jobs(eligibility)")
@@ -169,24 +186,67 @@ def session(db_path: str | Path | None = None):
 def upsert_job(conn: sqlite3.Connection, job) -> tuple[int, bool]:
     """Insert or refresh a posting. Returns (job_id, is_new)."""
     stamp = now()
-    existing = conn.execute(
-        "SELECT id FROM jobs WHERE fingerprint = ?", (job.fingerprint,)
-    ).fetchone()
+    fp = job.fingerprint
+    alias = posting_url_alias(job.url)
+    columns = ("id, fingerprint, source, url, posted_at, first_published, annual_base_min, "
+               "annual_base_currency, workplace_type")
+    existing = conn.execute(f"SELECT {columns} FROM jobs WHERE fingerprint=?", (fp,)).fetchone()
+    # A title-only row from an old database might already carry a provable
+    # employer URL. Never let an indistinguishable aggregator listing overwrite
+    # that row (and thereby retarget an existing application).
+    if existing and not fp.startswith("board:"):
+        protected = employer_identity(existing["source"], existing["url"])
+        if protected and protected != fp and alias != posting_url_alias(existing["url"]):
+            # If that strong ID already has another row, preserve this older
+            # row under a unique archival key. Never guess which FK to move.
+            conflict = conn.execute("SELECT 1 FROM jobs WHERE fingerprint=?", (protected,)).fetchone()
+            new_fp = f"historical:{existing['id']}" if conflict else protected
+            conn.execute("UPDATE jobs SET fingerprint=? WHERE id=?", (new_fp, existing["id"]))
+            existing = None
+    if existing is None and fp.startswith("board:") and alias:
+        # Promote only one exactly matching historical URL. Updating its
+        # fingerprint in place preserves foreign keys, state and first_seen.
+        matches = conn.execute(f"SELECT {columns} FROM jobs WHERE identity_url=? LIMIT 2",
+                               (alias,)).fetchall()
+        if len(matches) == 1 and not matches[0]["fingerprint"].startswith(("board:", "historical:")):
+            existing = matches[0]
+            conn.execute("UPDATE jobs SET fingerprint=? WHERE id=?", (fp, existing["id"]))
 
+    if existing and fp.startswith("board:") and from_employer(existing["source"]) and (
+            not from_employer(job.source)):
+        # A syndicated echo cannot replace the employer URL, salary or dates.
+        return existing["id"], False
+
+    published = getattr(job, "first_published", "")
+    base_min = getattr(job, "annual_base_min", None)
+    currency = getattr(job, "annual_base_currency", "")
+    workplace = getattr(job, "workplace_type", "")
     if existing:
+        # The active URL, source and source-derived dates/compensation travel
+        # together. Fingerprints may join a career board and an aggregator.
+        # Do not attribute the first source's date or salary to a new URL.
         # company, title and location are refreshed rather than preserved: the
         # fingerprint normalises them, so "veeva" and "Veeva" collapse to the
         # same row and the stored display name would otherwise stay whatever
         # was seen first. Same for fit_reasons, which change when the scoring
         # rules change.
+        url, source, stamp_source = job.url, job.source, job.posted_at
+        if not url and existing["url"]:
+            url, source, stamp_source = (existing["url"], existing["source"], existing["posted_at"])
+            published, base_min, currency, workplace = (existing[k] for k in (
+                "first_published", "annual_base_min", "annual_base_currency", "workplace_type"))
+        elif source == existing["source"] and url == existing["url"]:
+            published = published or existing["first_published"]
         conn.execute(
-            """UPDATE jobs SET last_seen = ?, url = COALESCE(?, url),
+            """UPDATE jobs SET last_seen = ?, url = ?, identity_url = ?, source = ?, posted_at = ?,
+               first_published = ?, annual_base_min = ?, annual_base_currency = ?, workplace_type = ?,
                company = ?, title = ?, location = ?,
                description = COALESCE(NULLIF(?, ''), description),
                fit_score = COALESCE(?, fit_score),
                fit_reasons = COALESCE(?, fit_reasons)
                WHERE id = ?""",
-            (stamp, job.url, job.company, job.title, job.location,
+            (stamp, url, posting_url_alias(url) or None, source, stamp_source, published, base_min, currency, workplace,
+             job.company, job.title, job.location,
              job.description, job.fit_score,
              json.dumps(job.fit_reasons) if job.fit_reasons else None,
              existing["id"]),
@@ -194,14 +254,15 @@ def upsert_job(conn: sqlite3.Connection, job) -> tuple[int, bool]:
         return existing["id"], False
 
     cursor = conn.execute(
-        """INSERT INTO jobs (fingerprint, source, company, title, location, url,
+        """INSERT INTO jobs (fingerprint, identity_url, source, company, title, location, url,
                              description, posted_at, fit_score, fit_reasons,
-                             first_seen, last_seen)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (job.fingerprint, job.source, job.company, job.title, job.location,
+                             first_seen, last_seen, first_published,
+                             annual_base_min, annual_base_currency, workplace_type)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (fp, alias or None, job.source, job.company, job.title, job.location,
          job.url, job.description, job.posted_at, job.fit_score,
          json.dumps(job.fit_reasons) if job.fit_reasons else None,
-         stamp, stamp),
+         stamp, stamp, published, base_min, currency, workplace),
     )
     return cursor.lastrowid, True
 

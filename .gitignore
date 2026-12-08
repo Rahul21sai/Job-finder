@@ -43,3 +43,11 @@ data/referrals/*.csv
 # Backups of .env - same secrets, same rule
 .env.bak-*
 .env.*.bak
+
+# Private job hunt material and scheduler state
+private/
+*.eml
+data/*.db-shm
+data/*.db-wal
+data/daily_state.json
+data/market-evidence.local.json

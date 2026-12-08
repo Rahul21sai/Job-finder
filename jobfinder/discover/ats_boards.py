@@ -10,6 +10,9 @@ which run Workday or Taleo and publish no public API. Those stay manual-URL.
 from __future__ import annotations
 
 import json
+import math
+import re
+from datetime import date
 
 from .. import config
 from .base import JobPosting, fetch, html_to_text
@@ -17,7 +20,7 @@ from .base import JobPosting, fetch, html_to_text
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs"
 LEVER_URL = "https://api.lever.co/v0/postings/{token}?mode=json"
 ASHBY_URL = ("https://api.ashbyhq.com/posting-api/job-board/{token}"
-             "?includeCompensation=false")
+             "?includeCompensation=true")
 
 
 class BoardError(RuntimeError):
@@ -39,6 +42,42 @@ def _clean(raw: str | None) -> str:
     return html_to_text(text)
 
 
+def _iso_day(value):
+    try:
+        day = str(value)[:10]
+        return date.fromisoformat(day).isoformat() if len(day) == 10 else ""
+    except ValueError:
+        return ""
+
+
+def _annual_floor(comp):
+    """Lowest published salary across all annual tiers in a single currency."""
+    if not isinstance(comp, dict):
+        return None, ""
+    tiers = comp.get("compensationTiers")
+    if tiers is None or tiers == []:
+        tiers = [{"components": comp.get("summaryComponents")}]
+    if not isinstance(tiers, list):
+        return None, ""
+    floors, units = [], set()
+    for tier in tiers:
+        items = tier.get("components") if isinstance(tier, dict) else None
+        if not isinstance(items, list):
+            return None, ""
+        salary = [r for r in items if isinstance(r, dict) and r.get("compensationType") == "Salary"]
+        if not salary:
+            return None, ""
+        for item in salary:
+            amount, unit = item.get("minValue"), item.get("currencyCode")
+            if (type(amount) not in (float, int) or not math.isfinite(amount) or amount <= 0
+                or not isinstance(unit, str) or not re.fullmatch("[A-Z]{3}", unit)
+                or item.get("interval") != "1 YEAR"):
+                return None, ""
+            floors.append(amount)
+            units.add(unit)
+    return (min(floors), units.pop()) if len(units) == 1 else (None, "")
+
+
 def greenhouse(token: str, company: str | None = None,
                with_content: bool = False) -> list[JobPosting]:
     """Postings from a Greenhouse board.
@@ -58,12 +97,14 @@ def greenhouse(token: str, company: str | None = None,
         location = (job.get("location") or {}).get("name", "")
         out.append(JobPosting(
             source=f"greenhouse:{token}",
+            board_posting_id=str(job.get("id") or ""),
             company=company or config.company_name(token),
             title=job.get("title", ""),
             location=location,
             url=job.get("absolute_url", ""),
             description=_clean(job.get("content")),
             posted_at=(job.get("updated_at") or "")[:10],
+            first_published=_iso_day(job.get("first_published")),
         ))
     return out
 
@@ -75,6 +116,7 @@ def lever(token: str, company: str | None = None) -> list[JobPosting]:
         categories = job.get("categories") or {}
         out.append(JobPosting(
             source=f"lever:{token}",
+            board_posting_id=str(job.get("id") or ""),
             company=company or config.company_name(token),
             title=job.get("text", ""),
             location=categories.get("location", ""),
@@ -89,11 +131,19 @@ def ashby(token: str, company: str | None = None) -> list[JobPosting]:
     payload = _json(ASHBY_URL.format(token=token))
     out: list[JobPosting] = []
     for job in payload.get("jobs", []):
+        if job.get("isListed") is False:
+            continue
+        low, currency = _annual_floor(job.get("compensation"))
+        loc = job.get("location") or ""
+        workplace = job.get("workplaceType")
         out.append(JobPosting(
             source=f"ashby:{token}",
+            board_posting_id=str(job.get("id") or ""),
             company=company or config.company_name(token),
             title=job.get("title", ""),
-            location=job.get("location", ""),
+            location=loc,
+            workplace_type=workplace if workplace in ("Remote", "Hybrid", "OnSite") else "",
+            annual_base_min=low, annual_base_currency=currency,
             url=job.get("jobUrl", ""),
             description=_clean(job.get("descriptionPlain")
                                or job.get("descriptionHtml")),

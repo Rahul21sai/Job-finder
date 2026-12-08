@@ -11,6 +11,10 @@ Replaces the `resume_studio.html` → copy `.tex` → Overleaf → compile → d
 python jf.py apply 42
 ```
 
+## Personal job hunt dashboard
+
+Start with the [workbench guide](docs/workbench.md). It covers the local research inbox, job-market filters, priority alerts, owner email, assisted applications, outreach and Excel tracking. Start the dashboard with `python jf.py serve` from the project virtual environment.
+
 ---
 
 ## Status
@@ -18,13 +22,13 @@ python jf.py apply 42
 [![tests](https://github.com/Rahul21sai/Job-finder/actions/workflows/tests.yml/badge.svg)](https://github.com/Rahul21sai/Job-finder/actions/workflows/tests.yml)
 [![python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/downloads/)
 
-**850 tests, all passing**, no network and no API spend.
+The regression suite runs with no provider credentials. The test workflow reports the current count for each commit.
 
 CI runs the full suite on every push and pull request
 ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) with **no
 secrets** — the suite needs none, because `tests/conftest.py` blocks the network
 outright. `windows-latest` is the gating runner, since that is the platform the
-project is developed on and the only one the suite is known to pass on;
+project is developed on;
 `ubuntu-latest` runs alongside it as a non-blocking probe. Setup gotchas and the
 two architectural rules a change must respect are in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
@@ -40,7 +44,7 @@ two architectural rules a change must respect are in
 | Discovery parsers (9 platforms) | **Verified** against recorded fixtures |
 | **Eligibility gate** | **Verified**, incl. every LLM failure mode |
 | Real LaTeX compile to PDF | **Verified** — MiKTeX pdflatex, 1-page, no ligatures |
-| Live LLM call | **Blocked** — needs a key; see below |
+| Live LLM call | Requires the owner’s configured personal provider. Offline tests use a stub. |
 | Adzuna / Careerjet | **Not run** — both need a free key |
 
 ### What it does that a job board does not
@@ -93,34 +97,13 @@ and body text into the `ContentHandler` - structurally disjoint channels -
 verified locally by writing sentinels to `/Keywords` and finding them in the file
 bytes but absent from both pypdf and poppler extraction.
 
-**It does not touch LinkedIn, Naukri, Instahyre or Uber.** Reasons are recorded
-per source in `REFUSED_SOURCES` in `jobfinder/discover/__init__.py`.
+**LinkedIn and Naukri** can enter the local research inbox through a saved link or exported native alert. The app does not log in to scrape either platform.
 
-**It does not generate outreach messages.** Referral ranking outputs named humans
-tied to a live requisition and stops. The scarce input is a credible reason to
-reply, which is content, not tooling.
+**Outreach** provides editable, local templates and records owner-reported contact and follow-up actions. It does not send recruiter messages or connection requests.
 
-### The ICA key has expired
+### Provider diagnostics
 
-The gateway distinguishes three credential states, and the stored key hits the
-third:
-
-| Key | Gateway response |
-|---|---|
-| Empty / malformed | `400 {"error":"Invalid icaKey"}` |
-| Unrecognised | `401 {"error":"Unknown icaKey"}` |
-| **Real but stale** | **`401 {"error":"Developer API key has expired"}`** |
-
-That last message means the wiring is intact and the credential simply aged out.
-Regenerate it in the **ICA UI → Settings → API Keys → ICA APIs**, put it in
-`.env`, and confirm with:
-
-```bash
-python jf.py doctor --ping
-```
-
-`--ping` exists because `doctor` alone cannot tell a valid key from an expired
-one — it only sees that a key is *present*. One ~16-token call settles it.
+Run `python jf.py doctor` locally to check configuration. The optional `--ping` sends one small request to the configured provider. The gateway can return a throttle inside HTTP 400 as well as 429. Backoff waits are bounded, and diagnostics distinguish a throttle from an expired key. No credential is required to use the tracker or research inbox.
 
 ---
 
@@ -227,7 +210,9 @@ python jf.py boards
 |---|---|
 | `Rahul_Vudumula_Resume.tex` | The base master everything else derives from |
 | `Rahul_Vudumula_AI_Engineer_Resume.tex` | AI/ML roles — LLM/RAG/agents framing |
-| `Rahul_Vudumula_Amazon_SDE_Resume.tex` | Amazon SDE — Leadership Principles, quantified |
+| `Rahul_Vudumula_Amazon_SDE_Resume.tex` | Amazon SDE |
+| `Rahul_Vudumula_IBM_ISDL_SWE_Resume.tex` | Software engineering |
+| `Rahul_Vudumula_AEM_Developer_Resume.tex` | AEM development |
 
 ---
 

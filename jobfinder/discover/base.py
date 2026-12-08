@@ -5,6 +5,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .. import config
 
@@ -25,22 +26,94 @@ class JobPosting:
     # req match highest — that is the whole point of the feature — so without
     # this it can only guess from the apply URL's last path segment.
     #
-    # Deliberately excluded from `fingerprint`: the same posting syndicated to
-    # an aggregator and to the company's own board carries different ids (or
-    # none), and including it would stop those two collapsing to one row.
     req_id: str = ""
+    # Separate Greenhouse's first publication from its historically stored update date.
+    first_published: str = ""
+    annual_base_min: float | None = None
+    annual_base_currency: str = ""
+    workplace_type: str = ""
+
+    board_posting_id: str = ""
 
     @property
-    def fingerprint(self) -> str:
-        """Stable identity for dedup across sources.
-
-        Company plus title plus location, normalised. Deliberately excludes the
-        URL: the same posting appears with different URLs on an aggregator and
-        on the company's own board, and it should collapse to one row.
-        """
+    def legacy_fingerprint(self) -> str:
         parts = [_normalise_key(self.company), _normalise_key(self.title),
                  _normalise_key(self.location)]
         return hashlib.sha256("|".join(parts).encode()).hexdigest()[:20]
+
+    @property
+    def fingerprint(self) -> str:
+        identity = employer_identity(self.source, self.url,
+                                     self.board_posting_id or self.req_id)
+        return identity or self.legacy_fingerprint
+
+
+def canonical_job_url(url):
+    """Remove known marketing parameters only. Job IDs in the query survive."""
+    try:
+        p = urlsplit((url or "").strip())
+        if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
+            return ""
+        host = p.hostname.lower()
+        if ":" in host:
+            host = f"[{host}]"
+        if p.port and p.port != (443 if p.scheme == "https" else 80):
+            host += f":{p.port}"
+        query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+                 if not k.lower().startswith("utm_") and k.lower() not in
+                 ("fbclid", "gclid", "gh_src", "lever-source")]
+        # A homepage or bare careers index cannot identify one requisition.
+        path = p.path.rstrip("/")
+        # Some boards route jobs through a fragment. Ordinary "#apply" is an
+        # anchor, but "#/jobs/123" may be the only unique part of the link.
+        fragment = p.fragment if re.search(r"[/?=0-9]", p.fragment) else ""
+        if not fragment and not query and path.rsplit("/", 1)[-1].lower() in (
+                "", "jobs", "job", "careers", "career", "apply", "search"):
+            return ""
+        return urlunsplit((p.scheme, host, path, urlencode(sorted(query)), fragment))
+    except (TypeError, ValueError):
+        return ""
+
+
+def from_employer(source):
+    family, _, token = (source or "").lower().partition(":")
+    return bool((family in ("greenhouse", "lever", "ashby", "oracle", "workday", "goldman")
+                 and token) or family in ("amazon", "apple", "amd", "atlassian"))
+
+
+def employer_identity(source, url, posting_id=""):
+    """Prefer public portal identity over title, employer spelling or location."""
+    canonical = canonical_job_url(url)
+    p = urlsplit(canonical)
+    host, path = p.netloc, p.path
+    scope, ident = "", ""
+    if host in ("amazon.jobs", "www.amazon.jobs"):
+        m = re.search(r"/jobs/(\d+)(?:/|$)", path)
+        if m:
+            scope, ident = "amazon", m[1]
+    elif host in ("boards.greenhouse.io", "job-boards.greenhouse.io",
+                  "job-boards.eu.greenhouse.io"):
+        m = re.fullmatch(r"/([\w.-]+)/jobs/(\d+)", path)
+        if m:
+            scope, ident = f"greenhouse:{m[1].lower()}", m[2]
+    elif host in ("jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"):
+        m = re.fullmatch(r"/([\w.-]+)/([a-zA-Z0-9-]+)(?:/apply)?", path)
+        if m:
+            platform = "ashby" if host == "jobs.ashbyhq.com" else "lever"
+            scope, ident = f"{platform}:{m[1].lower()}", m[2]
+    source = (source or "").lower()
+    if posting_id and from_employer(source):
+        # An explicit ID from the employer is strongest even when two upstream
+        # records accidentally carry the same generic or stale link.
+        scope, ident = source, str(posting_id).strip()
+    if not ident:
+        return ""
+    return "board:" + hashlib.sha256((scope + "\0" + ident).encode()).hexdigest()[:32]
+
+
+def posting_url_alias(url):
+    """Proof for promoting historical rows, including changed Amazon URL slugs."""
+    return employer_identity("", url) or canonical_job_url(url)
 
 
 _WS = re.compile(r"\s+")
@@ -121,6 +194,11 @@ def dedupe(postings: list[JobPosting]) -> list[JobPosting]:
     for posting in postings:
         key = posting.fingerprint
         incumbent = best.get(key)
+        if incumbent is not None and key.startswith("board:") and (
+                from_employer(incumbent.source) != from_employer(posting.source)):
+            if from_employer(posting.source):
+                best[key] = posting
+            continue
         if incumbent is None or len(posting.description or "") > len(
                 incumbent.description or ""):
             if incumbent is not None and not posting.url:

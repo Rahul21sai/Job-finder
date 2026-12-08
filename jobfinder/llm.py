@@ -8,16 +8,75 @@ reaches Claude through IBM's gateway.
 from __future__ import annotations
 
 import json
+import math
+import random
 import os
 import re
 import time
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 
 from . import config
 
 
 class LLMError(RuntimeError):
     pass
+
+
+class GatewayThrottled(LLMError):
+    def __init__(self, provider: str, waited: float = 0, retry_after: float = 0):
+        super().__init__(f"{provider} gateway is throttling requests. "
+                         f"Waited {waited:g} seconds in retry delays.")
+        self.retry_after = retry_after
+
+
+class CredentialRejected(LLMError):
+    pass
+
+
+class _TransientFailure(LLMError):
+    pass
+
+
+def _retry_after_seconds(header: str) -> float:
+    """Retry-After can be seconds or an HTTP date."""
+    if not header:
+        return 0
+    try:
+        delay = float(header)
+    except ValueError:
+        try:
+            delay = parsedate_to_datetime(header).timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError, OSError):
+            return 0
+    return max(0, delay) if math.isfinite(delay) else 0
+
+
+def _check_http_error(provider: str, response) -> None:
+    """Classify only error responses. Never echo an upstream request/body."""
+    status = response.status_code
+    if status == 200:
+        return
+    body = response.text.lower()
+    reason = next((marker for marker in ("unknown icakey", "invalid icakey",
+                                         "developer api key has expired")
+                   if marker in body), "")
+    denied = re.search(r"\b(?:invalid|expired|unknown) (?:api[ _-]?key|token|credential)"
+                       r"|\b(?:authentication failed|unauthorized|not authorized)\b", body)
+    if status in (401, 403) or reason or (status == 400 and denied):
+        detail = f" ({reason})" if reason else ""
+        raise CredentialRejected(f"{provider} rejected the credential or denied "
+                                 f"access (HTTP {status}){detail}. Check the key "
+                                 "and permissions, or regenerate an expired key.")
+    if status == 429 or (status >= 400 and re.search(
+            r"rate[ _-]?limit(?:ed|error|ing|_error)?\b|too many requests", body)):
+        headers = getattr(response, "headers", {})
+        raise GatewayThrottled(provider, retry_after=_retry_after_seconds(
+            headers.get("Retry-After", "")))
+    if 500 <= status <= 599:
+        raise _TransientFailure(f"{provider} returned HTTP {status}.")
+    hint = " Run `jf ica-probe` to check the invoke path." if provider == "ica" else ""
+    raise LLMError(f"{provider} returned HTTP {status}.{hint}")
 
 
 @dataclass
@@ -135,7 +194,7 @@ def call_llm(
     user_prompt: str,
     max_tokens: int = config.DEFAULT_MAX_TOKENS,
     provider: str | None = None,
-    retries: int = 3,
+    retries: int | None = None,
     model: str | None = None,
 ) -> str:
     """Send one request and return the response text.
@@ -156,8 +215,21 @@ def call_llm(
     if model:
         spec = {**spec, "model": model}
 
-    last_error: Exception | None = None
-    for attempt in range(retries):
+    # An explicit attempt count (notably retries=1 for doctor/classification)
+    # applies even to throttling. Normal tailoring can retry throttling until
+    # its sleep budget is spent. Transport failures still get at most 3 tries.
+    try:
+        budget = float(config.env("JF_LLM_RETRY_WAIT_SECONDS", "300"))
+    except ValueError:
+        budget = -1
+    if not math.isfinite(budget) or budget < 0:
+        raise LLMError("JF_LLM_RETRY_WAIT_SECONDS must be finite and non-negative.")
+    if retries is not None and retries < 1:
+        raise LLMError("retries must allow at least one attempt.")
+    waited = 0.0
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             if spec["format"] == "anthropic":
                 text, usage = _call_anthropic(spec, system_prompt, user_prompt,
@@ -170,12 +242,26 @@ def call_llm(
                     spec, system_prompt, user_prompt, max_tokens)
             last_usage = usage
             return text
-        except Exception as exc:  # noqa: BLE001 - retried below, raised after
-            last_error = exc
-            if attempt < retries - 1:
-                # Rate limits are the common failure on free tiers.
-                time.sleep(2 ** attempt * 2)
-    raise LLMError(f"{name} call failed after {retries} attempts: {last_error}")
+        except GatewayThrottled as exc:
+            remaining = budget - waited
+            if (remaining <= 0 or exc.retry_after > remaining or
+                    (retries is not None and attempt >= retries)):
+                raise GatewayThrottled(name, round(waited, 2), exc.retry_after) from None
+            ceiling = min(60.0, 2 ** min(attempt, 6))
+            delay = min(remaining, max(exc.retry_after,
+                                       random.uniform(ceiling / 2, ceiling)))
+        except _TransientFailure as exc:
+            delay = min(2 ** min(attempt, 6), budget - waited)
+            if attempt >= (retries or 3) or delay <= 0:
+                raise LLMError(f"{name} call failed after {attempt} attempts: {exc}") from None
+        except LLMError:
+            raise
+        except Exception as exc:
+            # Keep the public API stable without replaying a bad payload or
+            # printing a raw SDK error (it can contain request data).
+            raise LLMError(f"{name} call failed ({type(exc).__name__}).") from None
+        time.sleep(delay)
+        waited += delay
 
 
 def _call_anthropic(spec, system_prompt, user_prompt, max_tokens):
@@ -184,13 +270,17 @@ def _call_anthropic(spec, system_prompt, user_prompt, max_tokens):
     except ImportError as exc:
         raise LLMError("anthropic package not installed — "
                        "run: pip install -r requirements.txt") from exc
-    client = anthropic.Anthropic(api_key=os.environ[spec["api_key_env"]])
-    message = client.messages.create(
-        model=spec["model"],
-        max_tokens=max_tokens,
-        system=system_prompt,
-        messages=[{"role": "user", "content": user_prompt}],
-    )
+    client = anthropic.Anthropic(api_key=os.environ[spec["api_key_env"]],
+                                 max_retries=0)
+    try:
+        message = client.messages.create(
+            model=spec["model"], max_tokens=max_tokens, system=system_prompt,
+            messages=[{"role": "user", "content": user_prompt}])
+    except anthropic.APIStatusError as exc:
+        _check_http_error("anthropic", exc.response)
+        raise LLMError("Unexpected response from Anthropic.") from None
+    except anthropic.APIConnectionError:
+        raise _TransientFailure("Could not connect to Anthropic.") from None
     text = "".join(block.text for block in message.content
                    if getattr(block, "type", None) == "text")
     usage = Usage(spec["model"], spec["model"],
@@ -199,10 +289,17 @@ def _call_anthropic(spec, system_prompt, user_prompt, max_tokens):
     return text.strip(), usage
 
 
-def _call_openai_compatible(spec, system_prompt, user_prompt, max_tokens):
+def _post(url, **kwargs):
     import requests
 
-    response = requests.post(
+    try:
+        return requests.post(url, **kwargs)
+    except (requests.ConnectionError, requests.Timeout):
+        raise _TransientFailure("Connection to provider failed or timed out.") from None
+
+
+def _call_openai_compatible(spec, system_prompt, user_prompt, max_tokens):
+    response = _post(
         f"{spec['base_url']}/chat/completions",
         headers={
             "Authorization": f"Bearer {os.environ[spec['api_key_env']]}",
@@ -218,8 +315,7 @@ def _call_openai_compatible(spec, system_prompt, user_prompt, max_tokens):
         },
         timeout=180,
     )
-    if response.status_code != 200:
-        raise LLMError(f"HTTP {response.status_code}: {response.text[:400]}")
+    _check_http_error(spec["model"], response)
     payload = response.json()
     text = payload["choices"][0]["message"]["content"]
     used = payload.get("usage", {})
@@ -442,8 +538,6 @@ def looks_like_auth_error(body: str) -> bool:
 
 
 def _call_ica(spec, system_prompt, user_prompt, max_tokens):
-    import requests
-
     api_key = os.environ[spec["api_key_env"]]
     model = spec["model"]
     url = ica_url(spec["base_url"], config.ICA_INVOKE_PATH, model)
@@ -460,19 +554,8 @@ def _call_ica(spec, system_prompt, user_prompt, max_tokens):
         headers = ica_headers(api_key, config.ICA_AUTH_HEADER,
                               config.ICA_AUTH_PREFIX)
 
-    response = requests.post(url, headers=headers, json=body,
-                             timeout=config.ICA_TIMEOUT)
-    if response.status_code != 200:
-        hint = ("run `jf ica-probe` to discover the right invoke path and "
-                "credential placement")
-        if looks_like_auth_error(response.text):
-            hint = ("the gateway rejected the credential. Confirm ICA_API_KEY "
-                    "is valid and current, then run `jf ica-probe` to check "
-                    "where this gateway expects it")
-        raise LLMError(
-            f"ICA returned HTTP {response.status_code} for {url}\n"
-            f"{response.text[:400]}\n{hint}"
-        )
+    response = _post(url, headers=headers, json=body, timeout=config.ICA_TIMEOUT)
+    _check_http_error("ica", response)
     try:
         payload = response.json()
     except ValueError:

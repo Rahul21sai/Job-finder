@@ -199,8 +199,14 @@ def _posting(job: dict, tenant: str, shard: str, site: str, company: str,
              today: str | date | None) -> JobPosting:
     host = HOST.format(tenant=tenant, shard=shard)
     external = str(job.get("externalPath") or "")
+    # bulletFields is tenant-configured. Trust a value as the requisition ID
+    # only when it also appears as the exact suffix in the public posting path.
+    bullets = job.get("bulletFields") or []
+    req = next((b for b in bullets if isinstance(b, str) and b and
+                external.rstrip("/").endswith("_" + b)), "")
     return JobPosting(
-        source=f"workday:{tenant}",
+        source=f"workday:{tenant}", req_id=req,
+        board_posting_id=req or external,
         company=company,
         title=str(job.get("title") or ""),
         location=str(job.get("locationsText") or ""),
