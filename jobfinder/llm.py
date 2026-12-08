@@ -287,6 +287,29 @@ def _join_blocks(node) -> str:
     return "".join(parts)
 
 
+def _finished_on_length_while_thinking(payload) -> bool:
+    """True when the model hit max_tokens mid-reasoning and emitted no content.
+
+    The signature of that failure is specific: an OpenAI-shaped choice whose
+    finish_reason is 'length', whose message.content is empty, and whose message
+    carries a non-empty reasoning_content or thinking_blocks. Checked narrowly
+    so an ordinary length-truncation of a real answer is NOT swallowed by it.
+    """
+    if not isinstance(payload, dict):
+        return False
+    choice = _dig(payload, ("choices", 0))
+    if not isinstance(choice, dict) or choice.get("finish_reason") != "length":
+        return False
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return False
+    if (message.get("content") or "").strip():
+        return False
+    reasoning = (message.get("reasoning_content") or "").strip()
+    blocks = message.get("thinking_blocks") or []
+    return bool(reasoning or blocks)
+
+
 def extract_ica_text(payload) -> str:
     """Pull the assistant text out of whatever shape ICA returned."""
     if isinstance(payload, str):
@@ -308,6 +331,22 @@ def extract_ica_text(payload) -> str:
         joined = _join_blocks(node)
         if joined.strip():
             return joined.strip()
+
+    # Distinguish "parser does not know this shape" from "the model produced no
+    # text". A thinking-enabled model that hits max_tokens while reasoning
+    # answers with finish_reason "length", an empty content string, and a
+    # populated thinking block. That is a token-budget problem, not a missing
+    # path, and pointing the reader at ICA_TEXT_PATHS sends them to fix the
+    # wrong file (this is exactly what happened on 2026-10-08).
+    if _finished_on_length_while_thinking(payload):
+        raise LLMError(
+            "ICA returned an empty response: the model used its entire "
+            "max_tokens budget on reasoning (finish_reason 'length', empty "
+            "content, non-empty thinking block) and never emitted an answer. "
+            "Lower reasoning or raise the budget: set ICA_REASONING_EFFORT="
+            "minimal in .env (the default), or increase max_tokens for this "
+            "call."
+        )
 
     raise LLMError(
         "Could not find the response text in the ICA payload. Add the correct "
@@ -362,20 +401,34 @@ def ica_headers(api_key: str, header: str, prefix: str) -> dict[str, str]:
 
 def ica_body(style: str, model: str, system_prompt: str, user_prompt: str,
              max_tokens: int) -> dict:
-    """Build the request body for one of the candidate wire formats."""
+    """Build the request body for one of the candidate wire formats.
+
+    Reasoning control is injected per-style from config.ICA_REASONING_EFFORT.
+    Without it, a thinking-enabled Claude model behind this gateway can spend
+    the whole max_tokens budget reasoning and return empty content — see the
+    config comment. "minimal"/"" map to thinking-disabled on the anthropic wire
+    format, since that style has no reasoning_effort field.
+    """
+    effort = config.ICA_REASONING_EFFORT
     if style == "anthropic":
-        return {"model": model, "max_tokens": max_tokens,
+        body = {"model": model, "max_tokens": max_tokens,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_prompt}]}
+        if effort in ("", "minimal"):
+            body["thinking"] = {"type": "disabled"}
+        return body
     if style == "prompt":
         # Some IBM gateways take a flat prompt plus a parameters block.
         return {"model_id_or_name": model, "prompt": user_prompt,
                 "system_prompt": system_prompt,
                 "parameters": {"max_new_tokens": max_tokens}}
     # default: openai-compatible
-    return {"model": model, "max_tokens": max_tokens,
+    body = {"model": model, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system_prompt},
                          {"role": "user", "content": user_prompt}]}
+    if effort:
+        body["reasoning_effort"] = effort
+    return body
 
 
 def looks_like_auth_error(body: str) -> bool:

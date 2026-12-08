@@ -242,6 +242,16 @@ ICA_AUTH_PREFIX = env("ICA_AUTH_PREFIX", "Bearer ")
 # Set this instead of the header pair if the probe finds the gateway wants the
 # credential in the request body.
 ICA_AUTH_BODY_FIELD = env("ICA_AUTH_BODY_FIELD", "")
+# ICA proxies Claude models that now run with extended thinking ON by default.
+# For a transformation workload behind output guards, that reasoning is pure
+# cost: measured live on 2026-10-08, claude-sonnet-5 spent an entire 8192-token
+# budget thinking and returned EMPTY content (finish_reason "length"), which
+# surfaced downstream as an unparseable response. Both "reasoning_effort":
+# "minimal" and "thinking": {"type": "disabled"} fixed it in a direct probe
+# (clean output, zero reasoning tokens); the former is kept because it fits the
+# OpenAI-style body this gateway uses. Set to "low"/"medium"/"high" to allow
+# reasoning, or "" to omit the field entirely (back to the gateway default).
+ICA_REASONING_EFFORT = env("ICA_REASONING_EFFORT", "minimal")
 ICA_TIMEOUT = 300
 # Listing endpoints are slow on this gateway — /agents and /chat-models/models
 # both exceeded 30s during testing, while /chat-models returned in time.

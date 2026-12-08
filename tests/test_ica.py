@@ -116,6 +116,35 @@ class TestRequestBodies:
         for style in config.ICA_STYLE_CANDIDATES:
             json.dumps(self.body(style))
 
+    # ── reasoning control ────────────────────────────────────────────────────
+    # The gateway's Claude models default to extended thinking, which can eat
+    # the whole token budget and return empty content. ica_body injects a
+    # reasoning control from config.ICA_REASONING_EFFORT so that cannot happen
+    # silently. See the config comment and TestResponseExtraction below.
+    def test_openai_body_carries_the_configured_reasoning_effort(self):
+        assert self.body("openai")["reasoning_effort"] == "minimal"
+
+    def test_anthropic_body_disables_thinking_at_minimal(self):
+        # The anthropic wire format has no reasoning_effort field, so minimal
+        # is expressed as thinking disabled.
+        assert self.body("anthropic")["thinking"] == {"type": "disabled"}
+
+    def test_a_higher_effort_passes_through_and_keeps_thinking(self, monkeypatch):
+        monkeypatch.setattr(config, "ICA_REASONING_EFFORT", "high")
+        assert self.body("openai")["reasoning_effort"] == "high"
+        # At a real effort level the anthropic body must NOT disable thinking.
+        assert "thinking" not in self.body("anthropic")
+
+    def test_an_empty_effort_omits_the_openai_field(self, monkeypatch):
+        monkeypatch.setattr(config, "ICA_REASONING_EFFORT", "")
+        assert "reasoning_effort" not in self.body("openai")
+        # Empty still means "do not think" on the anthropic format.
+        assert self.body("anthropic")["thinking"] == {"type": "disabled"}
+
+    def test_bodies_stay_json_serialisable_with_reasoning_control(self):
+        for style in config.ICA_STYLE_CANDIDATES:
+            json.dumps(self.body(style))
+
 
 class TestResponseExtraction:
     """One of these is the real ICA shape. All must work."""
@@ -183,6 +212,56 @@ class TestResponseExtraction:
         message = str(excinfo.value)
         assert "unexpected" in message
         assert "ICA_TEXT_PATHS" in message, "should say how to fix it"
+
+    # ── the thinking-exhausted shape ─────────────────────────────────────────
+    # Observed live 2026-10-08: claude-sonnet-5 at max_tokens=8192 spent the
+    # whole budget reasoning and returned finish_reason "length" with empty
+    # content and a populated thinking block. The old parser called this an
+    # unknown shape and told the reader to edit ICA_TEXT_PATHS — the wrong file.
+    EXHAUSTED = {
+        "choices": [{
+            "finish_reason": "length",
+            "message": {"content": "", "role": "assistant",
+                        "reasoning_content": "",
+                        "thinking_blocks": [{"type": "thinking",
+                                             "thinking": "",
+                                             "signature": "abc"}]},
+        }],
+    }
+
+    def test_exhausted_thinking_is_named_not_blamed_on_the_paths(self):
+        with pytest.raises(llm.LLMError) as excinfo:
+            llm.extract_ica_text(self.EXHAUSTED)
+        message = str(excinfo.value).lower()
+        assert "reasoning" in message and "budget" in message
+        assert "ica_reasoning_effort" in message, "should name the real knob"
+        assert "ica_text_paths" not in message, "must not send them to the parser"
+
+    def test_the_same_diagnosis_for_reasoning_content_without_blocks(self):
+        payload = {"choices": [{"finish_reason": "length",
+                                "message": {"content": "",
+                                            "reasoning_content": "thinking..."}}]}
+        with pytest.raises(llm.LLMError) as excinfo:
+            llm.extract_ica_text(payload)
+        assert "reasoning" in str(excinfo.value).lower()
+
+    def test_a_length_finish_with_real_content_is_still_returned(self):
+        """A genuine truncation of a real answer must NOT be swallowed by the
+        new diagnostic — the content is there, just cut short, and Call 2's
+        own retry loop is what grows the budget for it."""
+        payload = {"choices": [{"finish_reason": "length",
+                                "message": {"content": "half a document",
+                                            "thinking_blocks": [{"thinking": "x"}]}}]}
+        assert llm.extract_ica_text(payload) == "half a document"
+
+    def test_empty_content_without_thinking_stays_the_generic_error(self):
+        """No thinking block means it is not the reasoning-exhaustion case, so
+        the generic 'unknown shape' guidance is still the right one."""
+        payload = {"choices": [{"finish_reason": "stop",
+                                "message": {"content": ""}}]}
+        with pytest.raises(llm.LLMError) as excinfo:
+            llm.extract_ica_text(payload)
+        assert "ICA_TEXT_PATHS" in str(excinfo.value)
 
 
 class TestProviderRegistration:
