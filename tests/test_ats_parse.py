@@ -82,3 +82,31 @@ def test_orphan_metadata_keywords_note_but_do_not_fail(tmp_path):
     r = guards.check_ats_parse(p, LITERALS)
     assert r.passed                                  # non-blocking finding
     assert any("Kubernetes" in n for n in r.notes)
+
+
+# ── the canary list must match the masters it is a canary for ────────────────
+# ATS_LITERALS exists to prove a compiled PDF's text layer survived extraction.
+# That only works if every literal is actually in the resume: a literal that is
+# plausible but absent reports a false "did not survive extraction". When the
+# default master moved to the single-column format it stopped containing
+# Bengaluru / B.Tech / LangChain / Workflow, and every tailor run against it
+# then WARNed on those four. This pins the invariant so the list cannot drift
+# from the masters again without a red test.
+def test_every_ats_literal_is_present_in_every_master():
+    import re
+    from pathlib import Path
+    from jobfinder import config, latex
+
+    masters = sorted(Path(config.MASTER_DIR).glob("*.tex"))
+    assert masters, "no master .tex files found"
+    texts = {m.name: latex.tex_to_text(m.read_text(encoding="utf-8"))
+             for m in masters}
+
+    missing = {}
+    for literal in guards.ATS_LITERALS:
+        absent = [name for name, text in texts.items() if literal not in text]
+        if absent:
+            missing[literal] = absent
+    assert not missing, (
+        "ATS_LITERALS canaries absent from some masters (they will produce "
+        f"false extraction WARNs): {missing}")

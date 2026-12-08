@@ -12,11 +12,34 @@ import pytest
 from jobfinder import config as jf_config
 
 
+# A frozen copy of a representative master, NOT the user's live resume. The
+# suite asserts exact section byte-counts, exact bullet strings and \section*
+# commands against it; coupling those to master/Rahul_Vudumula_Resume.tex meant
+# that editing the personal resume (changing its format or content) turned the
+# whole suite red for reasons unrelated to the code under test. The guards and
+# pipeline are exercised against real resume markup either way — this one just
+# does not move when the user's does.
+FIXTURE_MASTER = ROOT / "tests" / "fixtures" / "master_resume.tex"
+
+
 @pytest.fixture(scope="session")
 def master_tex() -> str:
-    """The real master resume, so the guards are tested against real markup
-    rather than a toy sample."""
-    return Path(jf_config.DEFAULT_MASTER_TEX).read_text(encoding="utf-8")
+    """A representative master resume (frozen fixture), so the guards are tested
+    against real markup that does not change when the user edits their own."""
+    return FIXTURE_MASTER.read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _pin_default_master(monkeypatch):
+    """Point the pipeline's default-master path at the frozen fixture.
+
+    Tests that run tailor.run / the CLI / the web app read
+    config.DEFAULT_MASTER_TEX, so without this they would load the user's live
+    resume and inherit the same coupling the fixture above removes. MASTER_DIR
+    is deliberately left alone: a few tests (ATS canary, doctor) legitimately
+    inspect the real master set, and that is their job.
+    """
+    monkeypatch.setattr(jf_config, "DEFAULT_MASTER_TEX", str(FIXTURE_MASTER))
 
 
 _LOOPBACK = {"127.0.0.1", "::1", "localhost", "", "0.0.0.0"}

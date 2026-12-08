@@ -728,14 +728,23 @@ def check_page_count(pdf_path: str, expected: int) -> GuardResult:
 # to a human looking at the ATS parsed-text pane. That is a WARN, not a
 # failure — the terms are inert, not harmful to the parse.
 
-# Strings that must survive extraction from any of the four masters. Employer
-# and institution names, the two certification words, and the technologies that
-# a keyword match would look for. Verified present in all four master .tex
-# sources; the guard's job is to prove they survive the compile too.
+# Strings that must survive extraction from every master. Employer and
+# institution names and the technologies a keyword match would look for.
+# These are a canary for the PDF text layer, so every one MUST appear verbatim
+# in every .tex under master/ — a literal that is merely plausible but absent
+# produces a false "did not survive extraction" WARN. The earlier list named
+# Bengaluru / B.Tech / LangChain / Workflow, which the default master stopped
+# containing when it moved to the single-column format ("Bangalore", "Bachelor
+# of Technology", no LangChain). TensorFlow and PyTorch then went the same way
+# when the AEM Developer master was added (an AEM résumé does not list them), and
+# were replaced by JavaScript and GitHub, which keep the mixed-case shape a
+# broken text layer tends to mangle. All 15 below were verified present in all
+# five masters on 2026-10-28; test_every_ats_literal_is_present_in_every_master
+# in tests/test_ats_parse.py fails when a new master breaks that.
 ATS_LITERALS = (
-    "Vudumula", "IBM", "Bengaluru", "B.Tech", "AEM", "Adobe", "Sling",
-    "Java", "Python", "React", "LangChain", "TensorFlow", "MongoDB",
-    "Certified", "Workflow",
+    "Vudumula", "IBM", "Vellore", "AEM", "Adobe", "Sling", "OSGi",
+    "Java", "Python", "React", "JavaScript", "GitHub", "MongoDB",
+    "PostgreSQL", "Certified",
 )
 
 # Greenhouse will not parse above 2.5 MB and SmartRecruiters caps uploads at
